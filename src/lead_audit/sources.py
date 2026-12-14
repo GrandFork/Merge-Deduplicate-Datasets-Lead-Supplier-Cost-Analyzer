@@ -16,9 +16,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 
-from .contracts import Row, Snapshot, Spec
+from .contracts import ColumnMappingError, Row, Snapshot, Spec
 from .identity import keys, match_fields
-from .presets import detect
+from .presets import _normalized, detect
 from .rules import filter_reason
 
 _PAGE = 2_000
@@ -28,6 +28,62 @@ _CHANGED = "A selected resource changed. Wait for the upload to finish and retry
 _READ = "Check the selected resource ID, record key and READ permission."
 _BAD_ROW = "Invalid source row. Use UTF-8 CSV or one JSON object per dataset item."
 csv.field_size_limit(max(csv.field_size_limit(), _LIMIT))
+
+
+class _RecordError(ValueError):
+    """Static repair advice from the byte reader, safe to associate with a CSV row."""
+
+
+def _table_rows(
+    lines: Iterator[str], path: str, delimiter: str = ",", *, stored: bool = False
+) -> Iterator[list[str]]:
+    """Report logical records, including the header. Never echo customer cells or parser errors."""
+    reader = csv.reader(lines, delimiter=delimiter, strict=True)
+    number = 1
+    width = 0
+    try:
+        for row in reader:
+            if not stored and any("\x00" in cell for cell in row):
+                raise _RecordError("Remove null characters and save as UTF-8.")
+            if number == 1:
+                width = len(row)
+                names = {_normalized(h) for h in row}
+                if not width or "" in names or len(names) != width:
+                    raise ColumnMappingError(
+                        path, "row 1 needs a distinct, nonempty header for each column."
+                    )
+                if not stored and width > 4096:
+                    raise ColumnMappingError(
+                        path, f"row 1 has {width} columns. Reduce the header to 4096 or fewer."
+                    )
+            # A blank record in a stored CSV is an existing, countable empty row.
+            elif len(row) != width and (row or not stored):
+                separators = "tabs" if delimiter == "\t" else "commas"
+                fix = (
+                    f"Add missing cells. Keep {separators} around empty cells."
+                    if len(row) < width
+                    else f"Remove extra {separators} or quote cells containing {separators}."
+                )
+                if path.endswith("googleSheet"):
+                    fix = "Match each cell to a header in the selected range."
+                unit = "column" if width == 1 else "columns"
+                raise ColumnMappingError(
+                    path,
+                    f"row {number}. Expected {width} {unit} from the header, found {len(row)}. {fix}",
+                )
+            yield row
+            number += 1
+        if number == 1 and not stored:
+            raise ColumnMappingError(path, "row 1 needs a header for each column.")
+    except (csv.Error, UnicodeError, _RecordError) as exc:
+        expected = f"Expected {width} column{'s' if width != 1 else ''}. " if width else ""
+        if isinstance(exc, _RecordError):
+            fix = str(exc)
+        elif isinstance(exc, UnicodeError):
+            fix = "Save the file as UTF-8."
+        else:
+            fix = "Check for unmatched quotes or oversized cells."
+        raise ColumnMappingError(path, f"row {number}. {expected}{fix}") from None
 
 
 def require_space(path: Path, extra: int = 0) -> None:
@@ -150,10 +206,10 @@ class _Scan:
         while data := handle.readline(_LIMIT - self._bytes):
             self._bytes += len(data)
             if self._bytes >= _LIMIT:
-                raise ValueError("Split oversized source records below 4,000,000 UTF-8 bytes.")
+                raise _RecordError("Split oversized source records below 4,000,000 UTF-8 bytes.")
             self.digest.update(data)
             if b"\x00" in data:
-                raise ValueError(_BAD_ROW)
+                raise _RecordError("Remove null characters and save as UTF-8.")
             yield data.decode("utf-8-sig" if first else "utf-8")
             first = False
 
@@ -163,14 +219,10 @@ class _Scan:
             with self.source.path.open("rb") as handle:
                 lines = self._lines(handle)
                 if "/" in self.source.source_id:
-                    reader = csv.reader(lines, strict=True)
+                    reader = _table_rows(lines, self.input_path or "CSV", stored=True)
                     self.headers = next(reader, [])
-                    if not self.headers and self._bytes:
-                        raise ValueError("CSV requires a header row.")
                     self._bytes = 0
                     for fields in itertools.islice(reader, limit):
-                        if fields and len(fields) != len(self.headers):
-                            raise ValueError("The CSV field count differs from the header.")
                         self.count += 1
                         self._bytes = 0
                         record = dict(zip(self.headers, fields))
@@ -192,7 +244,10 @@ class _Scan:
                             if candidate.keys() & self.identity:
                                 names.add(name)
                     self.headers = sorted(names)
-        except (csv.Error, UnicodeError):
+        except _RecordError as exc:
+            # Preserve ordinary validation cleanup for non-CSV input.
+            raise ValueError(str(exc)) from None
+        except UnicodeError:
             raise ValueError(_BAD_ROW) from None
         self.source.verify()
 

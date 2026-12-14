@@ -29,7 +29,11 @@ Set `maxChargeUsd` as a decimal string such as `"1.00"` to lower the Apify run l
 
 ## Bring your own lists
 
-For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Review coverage, sampled filter counts and missing keys in `SUMMARY`. The preview samples up to 100 rows per source. Switch to **Compare suppliers or clean one source** when ready. For several lists, put the input inside each supplier's `sources`. A source takes exactly one of the following.
+For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Open **Run results** to see how many supplier rows the preview sampled, how many the filters removed and how many lack a usable match key. These counts cover up to 100 rows per source and can overlap. CRM counts appear separately. See `SUMMARY` for each source’s mapping and coverage.
+
+**Estimated scan fee** covers every supplier row, including filtered rows. **Maximum comparison fee** includes that scan plus one possible new lead per supplier row, before any budget cap. Both estimates describe a future comparison. Preview adds no billable events. If the full count is unknown, the table says **Full count needed**. It never projects the sample to the whole list.
+
+Switch to **Compare suppliers or clean one source** when ready. For several lists, put the input inside each supplier's `sources`. A source takes exactly one of the following.
 
 | Field | Contents |
 | --- | --- |
@@ -42,6 +46,8 @@ For one source, select **Preview field mappings**, then paste into one quick inp
 Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for large inputs. Pasted data remains in the Actor input. Keep that input private. Temporary comparison copies are removed after the run. For a single quick input, a supplier object containing only its ID and optional pricing details can supply the cost.
 
 Use the same source formats inside `exclusions` for one-off checks. History, scheduled runs and age checks require a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. Use a fresh key-value store for a time-sensitive CSV export.
+
+**Fixing a CSV row.** The header is row 1. A quoted cell containing a line break still belongs to one row. The status and `SUMMARY.message` identify the source and row and compare the column count with the header. For example, a five-column row with an empty third cell should read `Ava Lane,ava@example.test,,Sales Director,West`. Put double quotes around a cell that contains a comma.
 
 **Fixing a column mapping.** The run status and `SUMMARY.message` point to the field in your original input. For example, `suppliers[0].sources[0].mapping.customId` means the first supplier's first source. Copy the column header exactly, including capitalization and spaces, into the mapping value or rename the source column to match. A suggested header is a spelling hint only. The Actor never substitutes it automatically.
 

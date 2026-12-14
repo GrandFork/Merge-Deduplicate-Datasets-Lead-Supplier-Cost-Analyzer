@@ -832,6 +832,10 @@ async def _publish(
         await finish()
 
 
+def _supplier_sample(result: dict) -> int:
+    return sum(s["sampledRows"] for s in result["sources"] if s["role"] == "supplier")
+
+
 def _banner(result: dict) -> str:
     """Make the primary counts visible in the Console's terminal status message."""
     status = result["status"]
@@ -844,6 +848,10 @@ def _banner(result: dict) -> str:
             f" · {duplicates} {label} · {counts['review']} for review"
         )
     if status == "PREVIEW":
+        if result["supplierRows"] is None:
+            return (
+                f"PREVIEW · {_supplier_sample(result)} supplier rows sampled · No leads delivered"
+            )
         return f"PREVIEW · {result['supplierRows']} supplier rows · No leads delivered"
     return f"Lead comparison · {status}"
 
@@ -878,10 +886,22 @@ def _totals(result: dict) -> list[dict[str, str]]:
         if result.get("combinedCostPerLeadUsd") is not None:
             values["Cost per lead"] = f"${Decimal(result['combinedCostPerLeadUsd']):,.2f}"
     elif result["status"] == "PREVIEW":
-        values["Supplier rows"] = str(result["supplierRows"])
-        values["Sampled rows missing a key"] = str(
-            sum(source["missingKeyRows"] for source in result["sources"])
-        )
+        total = result["supplierRows"]
+        values["Supplier rows"] = str(total) if total is not None else "Unknown"
+        values["Supplier rows sampled"] = str(_supplier_sample(result))
+        suppliers = [s for s in result["sources"] if s["role"] == "supplier"]
+        values["Sampled rows filtered out"] = str(sum(s["filteredRows"] for s in suppliers))
+        values["Sampled rows missing a key"] = str(sum(s["missingKeyRows"] for s in suppliers))
+        crm = [s for s in result["sources"] if s["role"] == "crm"]
+        if crm:
+            values["CRM rows sampled"] = str(sum(s["sampledRows"] for s in crm))
+            values["Sampled CRM rows missing a key"] = str(sum(s["missingKeyRows"] for s in crm))
+        for key, label in (
+            ("minimumScanUsd", "Estimated scan fee"),
+            ("maximumChargeUsd", "Maximum comparison fee"),
+        ):
+            amount = result[key]
+            values[label] = f"${amount}" if amount is not None else "Full count needed"
     return [{"metric": key, "value": val} for key, val in values.items()]
 
 
@@ -1046,6 +1066,7 @@ async def execute(
         )
         if receipt:
             with suppress(Exception):
+                await owner(store, cfg.default_key_value_store_id)
                 await _put(store, "WEBHOOK", receipt)
 
     # A display issue must never invalidate a verified delivery or trigger a repost.

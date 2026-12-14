@@ -81,6 +81,8 @@ class Ports:
         for key, path in list(self.resources.items()):
             if path in self.temporary_inputs:
                 del self.resources[key]
+                if self.preview_counts is not None:
+                    self.preview_counts.pop(key, None)
         for path in self.temporary_inputs:
             path.unlink(missing_ok=True)
         self.temporary_inputs.clear()

@@ -108,14 +108,10 @@ def _private(sheet: Sheet, token: str) -> str:
     out = io.StringIO(newline="")
     writer = csv.writer(out)
     for row in data:
-        if (
-            not isinstance(row, list)
-            or len(row) > width
-            or not all(isinstance(x, str) for x in row)
-        ):
+        if not isinstance(row, list) or not all(isinstance(x, str) for x in row):
             raise ValueError(_BAD_DOWNLOAD)
-        # The API omits trailing empty cells.
-        writer.writerow(row + [""] * (width - len(row)))
+        # Pad omitted trailing blanks. Preserve excess cells for row-specific validation.
+        writer.writerow(row + [""] * max(0, width - len(row)))
         if out.tell() > MAX_BYTES:
             raise ValueError(_BAD_DOWNLOAD)
     return out.getvalue()

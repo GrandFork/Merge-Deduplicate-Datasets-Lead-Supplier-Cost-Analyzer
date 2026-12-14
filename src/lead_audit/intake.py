@@ -21,8 +21,7 @@ from .contracts import (
     validate_field_names,
 )
 from .delivery import Ports
-from .presets import _normalized
-from .sources import _unique, require_space
+from .sources import _table_rows, _unique, require_space
 
 _PASTE_LIMIT = 4_000_000
 _DEMO_DEFAULTS = {
@@ -85,26 +84,19 @@ Service Desk,support@example.test,,,other.test,Support,Silver
     }
 
 
-def _table(text: str, delimiter: str) -> bytes:
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+def _table(text: str, path: str, delimiter: str = ",") -> tuple[bytes, int]:
     buffer = io.StringIO(newline="")
+    rows = _table_rows(io.StringIO(text, newline=""), path, delimiter)
     writer = csv.writer(buffer)
-    try:
-        headers = next(reader, [])
-        names = {_normalized(h) for h in headers}
-        if not 1 <= len(headers) <= 4096 or "" in names or len(names) != len(headers):
-            raise ValueError("Provide distinct, nonempty column headers.")
-        writer.writerow(headers)
-        for row in reader:
-            if len(row) != len(headers):
-                raise ValueError("Each pasted row must have the same width as its header.")
-            writer.writerow(row)
-    except csv.Error:
-        raise ValueError("Check the quoting and row lengths in the table.") from None
-    return buffer.getvalue().encode()
+    writer.writerow(next(rows))
+    count = 0
+    for row in rows:
+        writer.writerow(row)
+        count += 1
+    return buffer.getvalue().encode(), count
 
 
-def _json_lines(text: str, allow_empty: bool) -> bytes:
+def _json_lines(text: str, allow_empty: bool) -> tuple[bytes, int]:
     try:
         try:
             records = json.loads(text, object_pairs_hook=_unique)
@@ -122,13 +114,18 @@ def _json_lines(text: str, allow_empty: bool) -> bytes:
                 raise TypeError
             data = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             out.write(data.encode() + b"\n")
-        return out.getvalue()
+        return out.getvalue(), len(records)
     except (ValueError, TypeError, RecursionError):
         raise ValueError("Use a JSON object, an array of objects or one object per line.") from None
 
 
-def _text(value: object, limit: int) -> str:
-    if isinstance(value, str) and value.strip() and "\x00" not in value and len(value) <= limit:
+def _text(value: object, limit: int, *, table: bool = False) -> str:
+    if (
+        isinstance(value, str)
+        and value.strip()
+        and (table or "\x00" not in value)
+        and len(value) <= limit
+    ):
         try:
             if len(value.encode()) <= limit:
                 return value.removeprefix("\ufeff")
@@ -137,16 +134,16 @@ def _text(value: object, limit: int) -> str:
     raise ValueError(f"Provide nonempty UTF-8 text up to {limit:,} bytes.")
 
 
-def _source(ref: dict, kind: str) -> bytes | sheets.Sheet:
-    text = _text(ref.pop(kind), _PASTE_LIMIT)
+def _source(ref: dict, kind: str, path: str) -> tuple[bytes, int] | sheets.Sheet:
+    text = _text(ref.pop(kind), _PASTE_LIMIT, table=kind in ("csvText", "excelText"))
     if kind == "googleSheet":
         return sheets.parse_sheet(text, ref.pop("sheetRange", ""))
     if kind == "jsonText":
         return _json_lines(text, ref.get("allowEmpty") is True)
-    return _table(text, "\t" if kind == "excelText" else ",")
+    return _table(text, path, "\t" if kind == "excelText" else ",")
 
 
-def _references(raw: dict, ports: Ports) -> dict[str, bytes | sheets.Sheet]:
+def _references(raw: dict, ports: Ports) -> dict[str, tuple[bytes, int] | sheets.Sheet]:
     """Use stable source names across retries and across independently staged suppliers."""
     if quick := INTAKE_FIELDS.intersection(raw):
         suppliers = _objects(raw.setdefault("suppliers", [{"id": "source"}]))
@@ -171,8 +168,8 @@ def _references(raw: dict, ports: Ports) -> dict[str, bytes | sheets.Sheet]:
             if isinstance(ref.get("id"), str):
                 reserved.add(ref["id"].partition("/")[0])
 
-    inputs: dict[str, bytes | sheets.Sheet] = {}
-    for supplier_id, group in assigned:
+    inputs: dict[str, tuple[bytes, int] | sheets.Sheet] = {}
+    for index, (supplier_id, group) in enumerate(assigned):
         for number, ref in enumerate(group, 1):
             if not INTAKE_FIELDS.intersection(ref):
                 continue
@@ -180,7 +177,13 @@ def _references(raw: dict, ports: Ports) -> dict[str, bytes | sheets.Sheet]:
             if "id" in ref or len(kinds) != 1 or ("sheetRange" in ref and "googleSheet" not in ref):
                 raise ValueError("Choose exactly one source. Use sheetRange with googleSheet only.")
             (kind,) = kinds
-            data = _source(ref, kind)
+            location = (
+                f"suppliers[{index}].sources[{number - 1}]"
+                if supplier_id
+                else f"exclusions[{number - 1}]"
+            )
+            path = kind if quick and supplier_id else f"{location}.{kind}"
+            data = _source(ref, kind, path)
             role = "source" if supplier_id else "crm"
             owner = sha256(supplier_id.encode()).hexdigest()[:16] if supplier_id else "crm"
             storage = f"inline-{owner}-{kind}-{number}"
@@ -220,13 +223,23 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
     for key, data in inputs.items():
         if isinstance(data, sheets.Sheet):
             text = await asyncio.to_thread(sheets.download, data, connections=connections)
-            data = _table(_text(text, sheets.MAX_BYTES), ",")
-        require_space(ports.root, len(data))
+            location = spec.source_paths[key]
+            quick = "googleSheet" in raw and location.startswith("suppliers[")
+            field = "googleSheet" if quick else f"{location}.googleSheet"
+            data = _table(_text(text, sheets.MAX_BYTES, table=True), field)
+        payload, count = data
+        require_space(ports.root, len(payload))
         suffix = ".csv" if "/" in key else ".jsonl"
         with NamedTemporaryFile(dir=ports.root, suffix=suffix, delete=False) as stream:
             path = Path(stream.name)
             ports.temporary_inputs.append(path)
-            stream.write(data)
+            stream.write(payload)
         ports.resources[key] = path
+        # Parsing direct inputs already visited each record. Reuse that count for the
+        # fee bounds without increasing the sample used for filters or field coverage.
+        if spec.action == "preview":
+            if ports.preview_counts is None:
+                ports.preview_counts = {}
+            ports.preview_counts[key] = count
     ports.demo = demo
     return settings
