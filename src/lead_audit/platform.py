@@ -21,7 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import connections, google_connector
+from . import connections, google_connector, sheets
 from .contracts import ColumnMappingError, Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
@@ -69,8 +69,11 @@ class _Progress:
         elif isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
             if exc.args[0] in (
                 google_connector.INVALID,
+                google_connector.PICKER,
+                google_connector.UNAVAILABLE,
                 google_connector.MISSING,
                 google_connector.DENIED,
+                *sheets.INPUT_MESSAGES,
             ):
                 return f"{exc.args[0]} No leads delivered."
             reason = {

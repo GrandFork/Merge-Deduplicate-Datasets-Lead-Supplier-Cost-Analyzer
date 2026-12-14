@@ -20,6 +20,7 @@ _RANGE = re.compile(
 )
 _BAD_LINK = "Use a Google Sheets document ID or a docs.google.com spreadsheet edit link."
 _BAD_DOWNLOAD = "Cannot verify Google Sheets data. Check sharing, tab, range and size."
+INPUT_MESSAGES = (_BAD_LINK, _BAD_DOWNLOAD)
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,13 @@ def parse_sheet(value: str, cells: object = "") -> Sheet:
     except ValueError:
         raise ValueError(_BAD_LINK) from None
     for name, item in params:
-        if name == "usp" and item in {"sharing", "drive_link", "share_link"}:
+        # The iOS Copy link action adds Drive metadata. Discard it locally.
+        # It must never become part of a Google request or of the source identity.
+        if name == "usp" and item in {"sharing", "drive_link", "share_link", "drivesdk"}:
+            continue
+        if name == "ouid" and re.fullmatch(r"[0-9]{1,32}", item):
+            continue
+        if name in {"rtpof", "sd"} and item in {"true", "false"}:
             continue
         if name != "gid" or not re.fullmatch(r"[0-9]{1,10}", item) or gid and item != gid:
             raise ValueError(_BAD_LINK)

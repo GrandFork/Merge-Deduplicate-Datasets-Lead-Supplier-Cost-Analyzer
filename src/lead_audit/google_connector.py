@@ -9,7 +9,9 @@ from typing import Literal
 
 MAX_BYTES = 16_000_000
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-INVALID = "Select a saved Google Sheets connection in Apify and leave manual access blank."
+INVALID = "Clear both Advanced Google fields when using a saved connection."
+PICKER = "Reselect the Google Sheets connection from the Apify picker."
+UNAVAILABLE = "Apify did not provide a usable Google connector route or run token."
 MISSING = "Add a Google Sheets link or clear Connect Google Account."
 DENIED = "Check Connect Google Account, Google Sheets access, tab and range."
 
@@ -25,15 +27,17 @@ class Proxy:
 
 
 def bind(connector: object, base: str, token: str | None) -> Proxy:
-    match = _BASE.fullmatch(base)
+    # Apify Console can supply a workspace-local ~name instead of an opaque ID.
+    # Preserve the tilde for the proxy. Never allow a second path segment.
     if (
-        not match
-        or not isinstance(connector, str)
-        or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", connector)
-        or not token
-        or not re.fullmatch(r"[!-~]+", token)
+        not isinstance(connector, str)
+        or len(connector) > 128
+        or not re.fullmatch(r"~?[a-zA-Z0-9_-]+", connector)
     ):
-        raise ValueError(INVALID)
+        raise ValueError(PICKER)
+    match = _BASE.fullmatch(base)
+    if not match or not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+        raise ValueError(UNAVAILABLE)
     return Proxy(match[1], f"{match[2]}/{connector}", token)
 
 
