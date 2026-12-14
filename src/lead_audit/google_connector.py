@@ -20,6 +20,10 @@ UNSUPPORTED = "The Google connector route format is unsupported."
 WORKER_ROUTE = "Apify supplied an unsupported internal Google connector route."
 MISSING = "Add a Google Sheets link or clear Connect Google Account."
 DENIED = "Check Connect Google Account, Google Sheets access, tab and range."
+FILE_HELP = (
+    "Google couldn't open this file. For Excel, save a Google Sheets copy. "
+    "Check that the connected account can open the link."
+)
 
 # The route is supplied by Apify. Never accept an endpoint or bearer from Actor input.
 _BASE = re.compile(
@@ -56,6 +60,14 @@ _REASONS = (
     "connector unavailable",
     "RPC unavailable",
     "read unavailable",
+    "invalid upstream reply",
+    "upstream timeout",
+    "upstream 400",
+    "upstream 500",
+    "upstream 403",
+    "upstream 401",
+    "upstream 404",
+    "upstream connection failed",
     "connector policy denied",
     "RPC rejected",
     "RPC internal error",
@@ -70,7 +82,7 @@ MESSAGES = frozenset(
     f"Google connector {stage} failed ({reason})."
     for stage in _STAGES.values()
     for reason in _REASONS
-) | {PICKER, INVALID, MISSING, UNAVAILABLE, UNSUPPORTED, WORKER_ROUTE, NO_TOKEN, DENIED}
+) | {PICKER, INVALID, MISSING, UNAVAILABLE, UNSUPPORTED, WORKER_ROUTE, NO_TOKEN, DENIED, FILE_HELP}
 
 
 def hosted_base() -> str:
@@ -87,6 +99,7 @@ class ConnectorError(ValueError):
     def __init__(self, number: int | None, reason: str) -> None:
         if reason not in _REASONS:
             reason = "request rejected"
+        self.reason = reason
         super().__init__(f"Google connector {_STAGES[number]} failed ({reason}).")
 
 
@@ -172,6 +185,41 @@ def _rejection(payload: object) -> str:
         if "isError" in payload:
             return "tool error"
     return "tool rejected the request"
+
+
+def _gateway_reason(response: HTTPResponse) -> str:
+    """Read only a bounded error prefix and expose no third-party message text."""
+    try:
+        detail = response.read(4096).decode("utf-8", errors="ignore").lower()
+    except (HTTPException, OSError):
+        return "HTTP 502"
+    for phrases, reason in (
+        (("token refresh failed", "failed to refresh", "invalid_grant"), "authentication required"),
+        (("rate limit", "too many requests", "quota exceeded", "http 429"), "quota exceeded"),
+        (("timed out", "timeout", "deadline exceeded"), "upstream timeout"),
+        (
+            (
+                "invalid upstream response",
+                "invalid json",
+                "failed to parse",
+                "schema validation",
+                "malformed response",
+            ),
+            "invalid upstream reply",
+        ),
+        (
+            ("connection refused", "connection reset", "failed to connect", "fetch failed"),
+            "upstream connection failed",
+        ),
+        (("protocol version",), "unsupported protocol"),
+        (("elicitation", "missingrequiredclientcapability"), "interactive approval required"),
+    ):
+        if any(p in detail for p in phrases):
+            return reason
+    code = re.search(r"\b(?:http|status|code)[\s\"':=]+(400|401|403|404|429|500|503)\b", detail)
+    if code:
+        return "quota exceeded" if code[1] == "429" else f"upstream {code[1]}"
+    return "HTTP 502"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -273,6 +321,8 @@ class Session:
             # instead of Accepted. All requests with an id still require a result.
             if number is None and response.status in (202, 204):
                 return {}
+            if response.status == 502:
+                raise ConnectorError(number, _gateway_reason(response))
             if response.status != 200 or number is None:
                 raise ConnectorError(number, f"HTTP {response.status}")
             msg = _message(response)

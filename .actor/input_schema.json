@@ -99,7 +99,7 @@
         },
         "googleSheet": {
             "title": "Google Sheets URL or ID",
-            "description": "Paste the edit link from the tab you want to read. A spreadsheet ID alone opens the first tab.",
+            "description": "Use a Google Sheets file the connected account can open. For Excel on iPhone, tap ⋯ → Share & export → Save as Google Sheets file. In Drive, tap ⋯ beside the new copy → Copy link. With a range and no tab ID, the saved connection reads the first visible tab.",
             "type": "string",
             "editor": "textfield"
         },

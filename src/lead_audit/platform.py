@@ -62,6 +62,13 @@ class _Progress:
             "processing source rows",
         ):
             return f"{exc} No leads delivered."
+        if isinstance(exc, google_connector.ConnectorError) and exc.reason in {
+            "file not found or unavailable",
+            "file unavailable",
+            "document not found",
+            "unsupported document",
+        }:
+            return f"{google_connector.FILE_HELP} No leads delivered."
         status = getattr(exc, "status_code", None)
         reason = type(exc).__name__
         if type(status) is int and 400 <= status <= 599:
