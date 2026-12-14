@@ -14,8 +14,10 @@ import secrets
 import tempfile
 import zlib
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +45,8 @@ class _Progress:
     """Only static stage names and safe categories may reach the run banner."""
 
     step: str = "starting the Actor"
+    summary_attempted: bool = False
+    overview_warning: str = ""
 
     def failure(self, exc: Exception) -> str:
         status = getattr(exc, "status_code", None)
@@ -509,6 +513,8 @@ async def _publish(
     async def finish() -> None:
         progress.step = "saving the final summary"
         await _restricted(dataset)
+        # A lost acknowledgement must never cause a second, contradictory PUT.
+        progress.summary_attempted = True
         await _put(store, "SUMMARY", result)
         progress.step = "confirming the saved state"
 
@@ -545,6 +551,76 @@ async def _publish(
         await finish()
 
 
+def _banner(result: dict) -> str:
+    """Make the primary counts visible in the Console's terminal status message."""
+    status = result["status"]
+    if status == "COMPLETE":
+        counts = result["dispositions"]
+        duplicates = counts["duplicateAcross"] + counts["duplicateWithin"]
+        label = "duplicate" if duplicates == 1 else "duplicates"
+        return (
+            f"COMPLETE · {result['delivered']} delivered · {result['scanned']} scanned"
+            f" · {duplicates} {label} · {counts['review']} for review"
+        )
+    if status == "PREVIEW":
+        return f"PREVIEW · {result['supplierRows']} supplier rows · No leads delivered"
+    return f"Lead comparison · {status}"
+
+
+def _totals(result: dict) -> list[dict[str, str]]:
+    """A narrow, aggregate-only table. Never copy input rows or links into it."""
+    values = {"Status": str(result["status"])}
+    if result["status"] == "COMPLETE":
+        counts = result["dispositions"]
+        values.update(
+            {
+                "Leads delivered": str(result["delivered"]),
+                "Rows scanned": str(result["scanned"]),
+                "Duplicates within suppliers": str(counts["duplicateWithin"]),
+                "Duplicates across suppliers": str(counts["duplicateAcross"]),
+                "Held for review": str(counts["review"]),
+                "Shared leads": str(result["shared"]),
+            }
+        )
+        for field, label in (
+            ("crm", "CRM exclusions"),
+            ("history", "Previously delivered"),
+            ("unusable", "Unusable"),
+            ("diagnostic", "Diagnostic rows"),
+        ):
+            if counts[field]:
+                values[label] = str(counts[field])
+        if result.get("combinedSpendUsd") is not None:
+            values["Supplier spend"] = f"${Decimal(result['combinedSpendUsd']):,.2f}"
+        if result.get("combinedCostPerLeadUsd") is not None:
+            values["Cost per lead"] = f"${Decimal(result['combinedCostPerLeadUsd']):,.2f}"
+    elif result["status"] == "PREVIEW":
+        values["Supplier rows"] = str(result["supplierRows"])
+        values["Sampled rows missing a key"] = str(
+            sum(source["missingKeyRows"] for source in result["sources"])
+        )
+    return [{"metric": key, "value": val} for key, val in values.items()]
+
+
+async def _overview(
+    client: ApifyClientAsync, cfg: Configuration, ports: Ports, result: dict
+) -> None:
+    """Use the run-scoped alias for live Console updates. Never append to clean leads."""
+    aliases = getattr(cfg, "actor_storages", None) or {}
+    target = aliases.get("datasets", {}).get("overview")
+    _check(target and target != cfg.default_dataset_id, "Missing run results dataset.")
+    overview = client.dataset(target)
+    await _secure(overview, ports, default=True)
+    meta = await overview.get()
+    _check(meta and meta.id == target and meta.item_count == 0)
+    page = await overview.list_items(offset=0, limit=1, clean=False, desc=False)
+    _check(page.total == page.count == 0 and not page.items)
+    body = _json(_totals(result)).decode()
+    await _restricted(overview)
+    await overview.push_items(body)
+    await _verify_append(overview, 0, body, final=True)
+
+
 async def execute(
     client: ApifyClientAsync,
     cfg: Configuration,
@@ -554,8 +630,6 @@ async def execute(
     progress: _Progress | None = None,
 ) -> dict:
     """Process one restricted, unmetered platform run. Inject the SDK client in tests."""
-    from .app import run
-
     progress = progress or _Progress()
     progress.step = "checking the Actor configuration"
     if not (
@@ -597,9 +671,47 @@ async def execute(
         and current.item_count == 0,
         "Existing publication requires reconciliation.",
     )
-    await _put(store, "SUMMARY", {"status": "INCOMPLETE", "delivered": 0})
+    # Keep work in progress in the private local journal. An open record viewer
+    # can retain the first value it sees, so SUMMARY only gets a terminal result.
+    progress.summary_attempted = False
+    try:
+        result, generation = await _process(client, ports, raw, progress)
+        await _publish(ports, result, dataset, store, generation, progress=progress)
+    except Exception as exc:
+        if not progress.summary_attempted:
+            # Fail closed even when a remote append was only partially observed.
+            # Do not turn an error reporting failure into a new delivery attempt.
+            with suppress(Exception):
+                if await _read(store, "SUMMARY") is None:
+                    await _put(
+                        store,
+                        "SUMMARY",
+                        {
+                            "status": "HELD",
+                            "delivered": 0,
+                            "runId": ports.run_id,
+                            "message": progress.failure(exc),
+                        },
+                    )
+        raise
+
+    # A display issue must never invalidate a verified delivery or trigger a repost.
+    progress.overview_warning = ""
+    try:
+        async with asyncio.timeout(15):
+            await _overview(client, cfg, ports, result)
+    except Exception as exc:  # noqa: BLE001
+        progress.overview_warning = type(exc).__name__
+    return result
+
+
+async def _process(
+    client: ApifyClientAsync, ports: Ports, raw: dict, progress: _Progress
+) -> tuple[dict, Generation | None]:
+    from .app import run
+
     progress.step = "validating input"
-    normalized = normalize_event(raw, cfg.actor_id)
+    normalized = normalize_event(raw, ports.actor_id)
     spec = parse_spec(normalized)
     persistent = spec.action != "preview" and ("history" in spec.raw or spec.action != "compare")
     if persistent:
@@ -622,8 +734,7 @@ async def execute(
             await generation.discard_local()
         raise
     result["simulated"] = True
-    await _publish(ports, result, dataset, store, generation, progress=progress)
-    return result
+    return result, generation
 
 
 async def main() -> None:
@@ -641,7 +752,14 @@ async def main() -> None:
                     Path(folder),
                     progress=progress,
                 )
-            Actor.status_message = "Lead comparison · " + result["status"]
+            message = _banner(result)
+            if progress.overview_warning:
+                message += " · See full summary (JSON)"
+                Actor.log.warning(
+                    "Run results table unavailable or unconfirmed (%s). Use SUMMARY.",
+                    progress.overview_warning,
+                )
+            Actor.status_message = message
             if result["status"] == "HELD":
                 Actor.exit_code = 1
         except Exception as exc:  # noqa: BLE001

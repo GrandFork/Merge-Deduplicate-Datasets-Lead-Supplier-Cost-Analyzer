@@ -11,6 +11,25 @@
     "input": "./input_schema.json",
     "output": "./output_schema.json",
     "storages": {
-        "dataset": "./dataset_schema.json"
+        "datasets": {
+            "default": "./dataset_schema.json",
+            "overview": {
+                "actorSpecification": 1,
+                "fields": {},
+                "views": {
+                    "totals": {
+                        "title": "Run results",
+                        "transformation": { "fields": ["metric", "value"] },
+                        "display": {
+                            "component": "table",
+                            "properties": {
+                                "metric": { "label": "Metric", "format": "text" },
+                                "value": { "label": "Result", "format": "text" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -2,9 +2,15 @@
     "actorOutputSchemaVersion": 1,
     "title": "Delivery and supplier comparison",
     "properties": {
+        "overview": {
+            "type": "string",
+            "title": "Run results",
+            "description": "Verified totals for this run. Clean leads are in the separate default dataset.",
+            "template": "{{storages.datasets.overview.apiUrl}}/items"
+        },
         "summary": {
             "type": "string",
-            "title": "Status, counts and file manifest",
+            "title": "Full summary and file manifest (JSON)",
             "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
         },
         "dataset": {
