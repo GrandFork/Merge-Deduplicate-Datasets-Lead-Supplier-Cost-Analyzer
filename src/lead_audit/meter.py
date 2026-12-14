@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any
 
 from . import billing
@@ -29,27 +30,100 @@ def _verify(condition: object) -> None:
         raise billing.Held(_HOLD)
 
 
-def verify_run(run: Any, cfg: Any) -> None:
-    """Bind the effective platform run to these exact output resources."""
-    _verify(
-        run
-        and run.id == cfg.actor_run_id
-        and run.user_id == cfg.user_id
-        and run.act_id == cfg.actor_id
-        and run.status == "RUNNING"
-        and run.general_access == "RESTRICTED"
-        and run.standby is None
-        and run.default_dataset_id == cfg.default_dataset_id
-        and run.default_key_value_store_id == cfg.default_key_value_store_id
-        and run.default_request_queue_id == cfg.default_request_queue_id
-    )
+class RunIssue(StrEnum):
+    """Only these static explanations may be shown in Console."""
+
+    MISSING = "Apify did not return this run"
+    RUN = "run ID mismatch"
+    ACCOUNT = "run account mismatch"
+    ACTOR = "Actor ID mismatch"
+    STATUS = "run is not RUNNING"
+    STANDBY = "use a standard Actor run without Standby"
+    DATASET = "default dataset mismatch"
+    STORE = "default key-value store mismatch"
+    QUEUE = "default request queue mismatch"
+    PUBLIC = "set General resource access to Restricted before starting a new run"
+    UNKNOWN = "unrecognized run access setting"
+    UPDATE = "Apify did not confirm the request to set this run to Restricted"
+    UNCONFIRMED = "run access did not resolve to Restricted"
+
+
+class RunCheckFailed(billing.Held):
+    def __init__(self, issue: RunIssue):
+        self.issue = issue
+        super().__init__(issue.value)
+
+
+def _binding(run: Any, cfg: Any) -> None:
+    if run is None:
+        raise RunCheckFailed(RunIssue.MISSING)
+    for field, expected, issue in (
+        ("id", cfg.actor_run_id, RunIssue.RUN),
+        ("user_id", cfg.user_id, RunIssue.ACCOUNT),
+        ("act_id", cfg.actor_id, RunIssue.ACTOR),
+        ("default_dataset_id", cfg.default_dataset_id, RunIssue.DATASET),
+        ("default_key_value_store_id", cfg.default_key_value_store_id, RunIssue.STORE),
+        ("default_request_queue_id", cfg.default_request_queue_id, RunIssue.QUEUE),
+    ):
+        if not expected or getattr(run, field, None) != expected:
+            raise RunCheckFailed(issue)
+    if run.standby is not None:
+        raise RunCheckFailed(RunIssue.STANDBY)
+    if run.general_access in ("ANYONE_WITH_ID_CAN_READ", "ANYONE_WITH_NAME_CAN_READ"):
+        raise RunCheckFailed(RunIssue.PUBLIC)
+    if run.general_access not in (None, "FOLLOW_USER_SETTING", "RESTRICTED"):
+        raise RunCheckFailed(RunIssue.UNKNOWN)
+
+
+def _pricing(run: Any, cfg: Any) -> None:
     model = getattr(cfg.actor_pricing_info, "pricing_model", "FREE")
     if model != getattr(run.pricing_info, "pricing_model", "FREE"):
         raise ValueError(_INVALID)
     if model == "PAY_PER_EVENT":
+        check_pricing(cfg.actor_pricing_info)
         check_pricing(run.pricing_info)
     elif model != "FREE" or run.charged_event_counts:
         raise ValueError(_INVALID)
+
+
+def verify_run(run: Any, cfg: Any) -> None:
+    """Only a live, explicitly restricted run can proceed to the next step."""
+    _binding(run, cfg)
+    if run.status != "RUNNING":
+        raise RunCheckFailed(RunIssue.STATUS)
+    if run.general_access != "RESTRICTED":
+        raise RunCheckFailed(RunIssue.UNCONFIRMED)
+    _pricing(run, cfg)
+
+
+async def secure_current_run(api: Any, cfg: Any) -> None:
+    """At startup only, pin inherited access on the verified run and read it back."""
+    run = await api.get()
+    for delay in (0.25, 0.75, 1.5):
+        if run is not None and run.status != "READY":
+            break
+        if run is not None:
+            _binding(run, cfg)
+        await asyncio.sleep(delay)
+        run = await api.get()
+    _binding(run, cfg)
+    if run.status == "RUNNING" and run.general_access in (None, "FOLLOW_USER_SETTING"):
+        _pricing(run, cfg)
+        # Never infer privacy from an account default or retry a write. Require
+        # an independent GET, including identity and pricing, before publishing.
+        try:
+            await api.update(general_access="RESTRICTED")
+        except Exception:  # noqa: BLE001 - platform errors may include sensitive metadata
+            raise RunCheckFailed(RunIssue.UPDATE) from None
+        for delay in (0, 0.25, 0.75, 1.5):
+            if delay:
+                await asyncio.sleep(delay)
+            run = await api.get()
+            _binding(run, cfg)
+            if run.status != "RUNNING" or run.general_access not in (None, "FOLLOW_USER_SETTING"):
+                break
+            _pricing(run, cfg)
+    verify_run(run, cfg)
 
 
 def check_pricing(info: Any) -> None:

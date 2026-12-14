@@ -26,7 +26,7 @@ from .contracts import Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
 from .delivery import encoded as _json
-from .meter import Charge, Meter, verify_run
+from .meter import Charge, Meter, RunCheckFailed, secure_current_run
 from .sources import require_space as _space
 
 if TYPE_CHECKING:
@@ -51,6 +51,10 @@ class _Progress:
     overview_warning: str = ""
 
     def failure(self, exc: Exception) -> str:
+        if isinstance(exc, RunCheckFailed):
+            if self.step == "checking live run identity and pricing":
+                return f"Startup stopped ({exc.issue.value}). No rows processed."
+            return f"Delivery held ({exc.issue.value}). Do not reuse this run's output."
         if isinstance(exc, UnknownInputField) and self.step == "validating input":
             return f"{exc} No leads delivered."
         status = getattr(exc, "status_code", None)
@@ -921,7 +925,7 @@ async def execute(
     ):
         raise ValueError("Verify the Actor configuration, pricing and Limited permissions.")
     progress.step = "checking live run identity and pricing"
-    verify_run(await client.run(cfg.actor_run_id).get(), cfg)
+    await secure_current_run(client.run(cfg.actor_run_id), cfg)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     ports = Ports(
         root,
