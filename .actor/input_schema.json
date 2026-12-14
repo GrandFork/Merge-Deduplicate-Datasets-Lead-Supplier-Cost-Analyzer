@@ -27,7 +27,7 @@
                 "Purge expired records"
             ],
             "default": "compare",
-            "prefill": "preview"
+            "prefill": "demo"
         },
         "entity": {
             "title": "Identity type",
