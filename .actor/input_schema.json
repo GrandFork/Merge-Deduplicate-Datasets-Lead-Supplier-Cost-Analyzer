@@ -66,9 +66,40 @@
             "type": "string",
             "editor": "textarea"
         },
+        "googleConnector": {
+            "title": "Connect Google Account",
+            "description": "Choose a saved connection. First time? Add a custom MCP server in Apify using https://sheetsmcp.googleapis.com/mcp/v1 and your own Google OAuth client. See README for setup.",
+            "type": "string",
+            "editor": "resourcePicker",
+            "resourceType": "mcpConnector",
+            "mcpServers": [
+                {
+                    "url": "https://sheetsmcp.googleapis.com/mcp/v1",
+                    "tools": {
+                        "required": [
+                            "get_spreadsheet",
+                            "get_values"
+                        ],
+                        "readOnly": true
+                    }
+                },
+                {
+                    "url": "https://sheetsmcp.googleapis.com/mcp/v1self",
+                    "tools": {
+                        "required": [
+                            "get_spreadsheet",
+                            "get_values"
+                        ],
+                        "readOnly": true
+                    }
+                }
+            ],
+            "sectionCaption": "Google Sheets",
+            "sectionDescription": "Use one account for every supplier and CRM Sheet in this run. Paste the tab link below or add links in Suppliers and Exclusions. Leave the account blank for public links."
+        },
         "googleSheet": {
             "title": "Google Sheets URL or ID",
-            "description": "Use a link with its gid or a spreadsheet ID. For private data, also enter your Google access token and list the ID below.",
+            "description": "Paste the edit link from the tab you want to read. A spreadsheet ID alone opens the first tab.",
             "type": "string",
             "editor": "textfield"
         },
@@ -83,7 +114,9 @@
             "description": "For private Sheets only. Use your own read-only Google Sheets access token. Renew expired tokens before running again.",
             "type": "string",
             "editor": "textfield",
-            "isSecret": true
+            "isSecret": true,
+            "sectionCaption": "Advanced · Manual Google access",
+            "sectionDescription": "Leave both fields empty when using Connect Google Account. Use this section only if you manage your own short-lived Google access token."
         },
         "privateSheetIds": {
             "title": "Private spreadsheet IDs",
@@ -268,7 +301,7 @@
                                 "googleSheet": {
                                     "type": "string",
                                     "title": "Google Sheets URL or ID",
-                                    "description": "Use a link with its gid or a spreadsheet ID. For private data, enter your token and authorize the ID under Private spreadsheet IDs."
+                                    "description": "Paste the tab link or spreadsheet ID. For private data, select Connect Google Account above."
                                 },
                                 "sheetRange": {
                                     "type": "string",
@@ -416,7 +449,7 @@
                     "googleSheet": {
                         "type": "string",
                         "title": "Google Sheets URL or ID",
-                        "description": "Use a link with its gid or a spreadsheet ID. For private data, enter your token and authorize the ID under Private spreadsheet IDs."
+                        "description": "Paste the tab link or spreadsheet ID. For private data, select Connect Google Account above."
                     },
                     "sheetRange": {
                         "type": "string",

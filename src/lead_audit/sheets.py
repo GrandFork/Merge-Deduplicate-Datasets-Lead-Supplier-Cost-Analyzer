@@ -3,15 +3,18 @@
 import csv
 import io
 import json
+import math
 import os
 import re
+from contextlib import closing
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+from . import google_connector
 from .connections import SHEET_ID, Settings
 
-MAX_BYTES = 16_000_000
+MAX_BYTES = google_connector.MAX_BYTES
 _RANGE = re.compile(
     r"[a-zA-Z]{1,3}[1-9][0-9]*|[a-zA-Z]{1,3}(?:[1-9][0-9]*)?:[a-zA-Z]{1,3}(?:[1-9][0-9]*)?|[1-9][0-9]*:[1-9][0-9]*"
 )
@@ -90,16 +93,55 @@ def _private(sheet: Sheet, token: str) -> str:
     path = f"/v4/spreadsheets/{sheet.id}"
     fields = "?fields=sheets(properties(sheetId,title,index))"
     metadata = json.loads(_get(api, path + fields, "application/json", token))
-    tabs = (item["properties"] for item in metadata["sheets"])
-    if sheet.gid:
-        tab = next(t for t in tabs if t["sheetId"] == int(sheet.gid))
-    else:
-        tab = next(t for t in tabs if t["index"] == 0)
-    selection = "'" + tab["title"].replace("'", "''") + "'"
-    if sheet.cells:
-        selection += "!" + sheet.cells
+    selection = _selection(sheet, metadata)
     uri = path + "/values/" + quote(selection, safe="") + "?valueRenderOption=FORMATTED_VALUE"
     data = json.loads(_get(api, uri, "application/json", token))["values"]
+    return _csv(data)
+
+
+def _selection(sheet: Sheet, metadata: dict) -> str:
+    tabs = [item["properties"] for item in metadata["sheets"]]
+    key, value = ("sheetId", int(sheet.gid)) if sheet.gid else ("index", 0)
+    (tab,) = [t for t in tabs if type(t.get(key)) is int and t[key] == value]
+    title = tab["title"]
+    if not isinstance(title, str) or not title:
+        raise ValueError(_BAD_DOWNLOAD)
+    selection = "'" + title.replace("'", "''") + "'"
+    if sheet.cells:
+        selection += "!" + sheet.cells
+    return selection
+
+
+def _cell(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int) or isinstance(value, float) and math.isfinite(value):
+        return str(value)
+    raise ValueError(_BAD_DOWNLOAD)
+
+
+def _connected(sheet: Sheet, proxy: google_connector.Proxy) -> str:
+    with closing(google_connector.Session(proxy)) as session:
+        session.start()
+        metadata = session.read(
+            "get_spreadsheet",
+            spreadsheetId=sheet.id,
+            fields=[
+                "sheets.properties.sheetId",
+                "sheets.properties.title",
+                "sheets.properties.index",
+            ],
+        )["content"]
+        selection = _selection(sheet, metadata)
+        data = session.read("get_values", spreadsheetId=sheet.id, range=selection)["values"]
+        return _csv(data, typed=True)
+
+
+def _csv(data: list, *, typed: bool = False) -> str:
     if not isinstance(data, list) or not data or not isinstance(data[0], list):
         raise ValueError(_BAD_DOWNLOAD)
     width = len(data[0])
@@ -108,6 +150,8 @@ def _private(sheet: Sheet, token: str) -> str:
     out = io.StringIO(newline="")
     writer = csv.writer(out)
     for row in data:
+        if typed and isinstance(row, list):
+            row = [_cell(cell) for cell in row]
         if not isinstance(row, list) or not all(isinstance(x, str) for x in row):
             raise ValueError(_BAD_DOWNLOAD)
         # Pad omitted trailing blanks. Preserve excess cells for row-specific validation.
@@ -125,6 +169,8 @@ def download(sheet: Sheet, *, connections: Settings | None = None) -> str:
             private_sheet_ids=frozenset(item.strip() for item in allowed),
         )
     try:
+        if connections.google_proxy:
+            return _connected(sheet, connections.google_proxy)
         if sheet.id in connections.private_sheet_ids:
             token = connections.google_access_token
             if not re.fullmatch(r"[!-~]+", token):
@@ -148,4 +194,6 @@ def download(sheet: Sheet, *, connections: Settings | None = None) -> str:
         RecursionError,
         csv.Error,
     ):
+        if connections.google_proxy:
+            raise ValueError(google_connector.DENIED) from None
         raise ValueError(_BAD_DOWNLOAD) from None

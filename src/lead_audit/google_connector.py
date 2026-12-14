@@ -1,0 +1,157 @@
+"""Read Google Sheets through the Apify MCP proxy for this run only."""
+
+import json
+import re
+from contextlib import suppress
+from dataclasses import dataclass
+from http.client import HTTPException, HTTPResponse, HTTPSConnection
+from typing import Literal
+
+MAX_BYTES = 16_000_000
+_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+INVALID = "Select a saved Google Sheets connection in Apify and leave manual access blank."
+MISSING = "Add a Google Sheets link or clear Connect Google Account."
+DENIED = "Check Connect Google Account, Google Sheets access, tab and range."
+
+# The route is supplied by Apify. Never accept an endpoint or bearer from Actor input.
+_BASE = re.compile(r"https://((?:[a-z0-9-]+\.)+apify\.(?:com|net))((?:/[A-Za-z0-9_-]+)*)/?")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Proxy:
+    host: str
+    path: str
+    token: str
+
+
+def bind(connector: object, base: str, token: str | None) -> Proxy:
+    match = _BASE.fullmatch(base)
+    if (
+        not match
+        or not isinstance(connector, str)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", connector)
+        or not token
+        or not re.fullmatch(r"[!-~]+", token)
+    ):
+        raise ValueError(INVALID)
+    return Proxy(match[1], f"{match[2]}/{connector}", token)
+
+
+def _message(response: HTTPResponse) -> dict:
+    """Bound the complete JSON response or SSE stream including notifications."""
+    mime = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
+    if mime == "application/json":
+        size = response.getheader("Content-Length")
+        body = response.read(MAX_BYTES + 1)
+        if len(body) > MAX_BYTES or (size is not None and int(size) != len(body)):
+            raise ValueError(DENIED)
+        return json.loads(body.decode("utf-8-sig"))
+    if mime != "text/event-stream":
+        raise ValueError(DENIED)
+    remaining = MAX_BYTES
+    parts = bytearray()
+    while remaining:
+        line = response.readline(remaining + 1)
+        if not line or len(line) > remaining:
+            break
+        remaining -= len(line)
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"data:"):
+            parts.extend(line[5:].removeprefix(b" ") + b"\n")
+        if not line and parts:
+            data = parts.strip()
+            parts.clear()
+            if not data:
+                continue
+            obj = json.loads(data.decode("utf-8"))
+            if "id" in obj or not obj.get("method", "").startswith("notifications/"):
+                return obj
+    raise ValueError(DENIED)
+
+
+class Session:
+    """One Streamable HTTP session per sheet. No redirects, retries or interactive grants."""
+
+    def __init__(self, proxy: Proxy) -> None:
+        self.proxy = proxy
+        self.headers = {
+            "Authorization": f"Bearer {proxy.token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "identity",
+        }
+
+    def _post(self, method: str, number: int | None = None, **params: object) -> dict:
+        request: dict = {"jsonrpc": "2.0", "method": method}
+        if number is not None:
+            request.update(id=number, params=params)
+        client = HTTPSConnection(self.proxy.host, timeout=20)
+        try:
+            client.request(
+                "POST", self.proxy.path, body=json.dumps(request).encode(), headers=self.headers
+            )
+            response = client.getresponse()
+            if number is None and response.status == 202:
+                return {}
+            if response.status != 200 or number is None:
+                raise ValueError(DENIED)
+            msg = _message(response)
+            if (
+                not isinstance(msg, dict)
+                or msg.get("jsonrpc") != "2.0"
+                or type(msg.get("id")) is not int
+                or msg["id"] != number
+                or "error" in msg
+                or "method" in msg
+                or not isinstance(msg.get("result"), dict)
+            ):
+                raise ValueError(DENIED)
+            if method == "initialize":
+                session = response.getheader("Mcp-Session-Id")
+                if session is not None:
+                    if not re.fullmatch(r"[!-~]{1,1024}", session):
+                        raise ValueError(DENIED)
+                    self.headers["MCP-Session-Id"] = session
+            return msg["result"]
+        finally:
+            client.close()
+
+    def start(self) -> None:
+        result = self._post(
+            "initialize",
+            1,
+            protocolVersion=_VERSIONS[0],
+            capabilities={},
+            clientInfo={"name": "lead-supplier-cost-analyzer", "version": "0.3"},
+        )
+        if result.get("protocolVersion") not in _VERSIONS:
+            raise ValueError(DENIED)
+        self.headers["MCP-Protocol-Version"] = result["protocolVersion"]
+        self._post("notifications/initialized")
+
+    def read(self, name: Literal["get_spreadsheet", "get_values"], **arguments: object) -> dict:
+        number = 2 if name == "get_spreadsheet" else 3
+        result = self._post("tools/call", number, name=name, arguments=arguments)
+        if result.get("isError", False) is not False:
+            raise ValueError(DENIED)
+        data = result.get("structuredContent")
+        if data is None:
+            (block,) = result["content"]
+            if block.get("type") != "text":
+                raise ValueError(DENIED)
+            data = json.loads(block["text"])
+        if not isinstance(data, dict):
+            raise TypeError(DENIED)
+        return data
+
+    def close(self) -> None:
+        if "MCP-Session-Id" not in self.headers:
+            return
+        # DELETE ends only the ephemeral MCP session. Stateless servers can reject it.
+        with suppress(OSError, HTTPException, ValueError):
+            client = HTTPSConnection(self.proxy.host, timeout=5)
+            try:
+                client.request("DELETE", self.proxy.path, headers=self.headers)
+                client.getresponse()
+            finally:
+                client.close()

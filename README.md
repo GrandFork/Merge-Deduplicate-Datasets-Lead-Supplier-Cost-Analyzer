@@ -40,6 +40,7 @@ Switch to **Compare suppliers or clean one source** when ready. For several list
 | `csvText` | UTF-8 CSV with distinct headers, including quoted cells. |
 | `excelText` | Copy the range in Excel with its headers and paste the tab-separated cells. Format identifiers as text before copying to keep leading zeroes. |
 | `jsonText` | Paste an array of objects, one object, or one object per line into the text field. In the JSON editor encode it as a string. |
+| `googleConnector` | Select **Connect Google Account** for private Sheets. Use the same saved connection for all supplier and CRM tabs in this run. |
 | `googleSheet` | Spreadsheet ID or standard Google Sheets edit link with optional `#gid=123`. Use `sheetRange` for a range like `A1:F500` that includes headings. |
 | `id` | A dataset ID or a `storeId/KEY` CSV record. Select the matching Apify resource in the appropriate read-only picker. |
 
@@ -124,9 +125,17 @@ Each of up to 50 `filters` has a `field`, `op` and, where needed, `value`. Use m
 
 ## Connect Google Sheets or a results webhook
 
-Use the encrypted top-level fields in the Apify input form. Leave unused connections empty. Keep credentials out of source objects, URLs shared with support, pasted rows and ordinary text fields. Each connection uses the settings you provide for this run.
+### Connect Google Account
 
-**Google Sheets.** Use a public link only for data already intended for public access. For private tabs, enter a read-only Google OAuth access token with the `spreadsheets.readonly` scope in `googleAccessToken` and the comma-separated spreadsheet IDs in `privateSheetIds`. Select the same spreadsheets in your sources. The first tab is used unless you specify a gid. The response limit is 16,000,000 bytes. Renew expired tokens yourself or use a restricted Apify export for recurring work. Denied private reads stop the run.
+1. In **Google Sheets**, choose **Connect Google Account**. Select your saved Apify connection. For first-time setup, follow the steps below.
+2. Paste the tab’s edit link into **Google Sheets URL or ID** and enter a range including the header, such as `A1:F13`. An ID alone selects the first tab. For several lists, put the links and ranges in **Suppliers** and **Exclusions**.
+3. Choose **Preview field mappings**. Check the source count and email coverage before comparing. Leave both Advanced Google fields blank. A denied read stops the run. The Actor uses the selected connection for every linked Sheet in this run and never retries a failed connection publicly.
+
+**First-time setup.** Register a Web application using the [Google Sheets setup instructions](https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server). Personal mode works for the account creating the client. Enable the AI-powered agent option and set the redirect URI to `https://console.apify.com/oauth/mcp-proxy`. In [Apify settings](https://console.apify.com/settings/integrations), add a custom MCP server using `https://sheetsmcp.googleapis.com/mcp/v1`. Select **Your own OAuth client**. Enter the client ID and secret there only. Use Google’s [OAuth endpoints](https://developers.google.com/identity/protocols/oauth2/web-server), request the `spreadsheets.readonly` scope and restrict the connection to this Actor before authorizing. Verify the consent screen. That scope can read all Sheets available to the account, so choose an account with only the data you intend to make accessible. The Actor requests only `get_spreadsheet` and `get_values`. It cannot complete interactive approval prompts during a run. Reauthorize in Apify if prompted.
+
+**Other options.** For an intentionally public spreadsheet, leave Google access blank. For manual private access, leave the picker empty and use the encrypted fields under **Advanced · Manual Google access**. Supply a short-lived read-only token in `googleAccessToken` and comma-separated IDs in `privateSheetIds`. Only those IDs use that token. Renew it yourself before it expires. Each response is limited to 16,000,000 bytes. Keep secrets out of ordinary fields, rows and support messages.
+
+### Send a results webhook
 
 **Webhook.** Enter a public HTTPS endpoint you control in `webhookUrl`, share a dedicated signing secret with your receiver via `webhookSecret`, then set `webhook` to true to confirm control and opt in. Verify `X-Lead-Audit-Signature` against `sha256=` plus the lowercase hexadecimal HMAC-SHA256 of the raw body using that secret. Compare in constant time and deduplicate on `Idempotency-Key`.
 

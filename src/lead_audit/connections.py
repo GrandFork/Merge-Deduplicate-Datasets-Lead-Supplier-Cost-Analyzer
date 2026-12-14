@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from . import google_connector
 from .notifications import validate_webhook
 
 SHEET_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -11,13 +12,16 @@ SECRET_FIELDS = frozenset({"googleAccessToken", "privateSheetIds", "webhookUrl",
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Settings:
+    google_proxy: google_connector.Proxy | None = None
     google_access_token: str = ""
     private_sheet_ids: frozenset[str] = frozenset()
     webhook_url: str = ""
     webhook_secret: str = ""
 
 
-def extract(raw: dict) -> tuple[dict, Settings]:
+def extract(
+    raw: dict, *, proxy_base: str = "", run_token: str | None = None
+) -> tuple[dict, Settings]:
     """Always return explicit settings, even for a hosted run with no connections."""
     if not isinstance(raw, dict):
         raise ValueError("Expected an input object.")  # noqa: TRY004
@@ -33,7 +37,12 @@ def extract(raw: dict) -> tuple[dict, Settings]:
         ):
             raise ValueError("Provide valid decrypted connection settings or omit unused fields.")
         secrets[name] = value
-    if secrets and clean.get("action") == "demo":
+    proxy = None
+    if "googleConnector" in clean:
+        if "googleAccessToken" in secrets or "privateSheetIds" in secrets:
+            raise ValueError(google_connector.INVALID)
+        proxy = google_connector.bind(clean.pop("googleConnector"), proxy_base, run_token)
+    if (secrets or proxy) and clean.get("action") == "demo":
         raise ValueError("Run the demo without connection settings.")
 
     token = secrets.get("googleAccessToken", "")
@@ -46,6 +55,7 @@ def extract(raw: dict) -> tuple[dict, Settings]:
     ):
         raise ValueError("Provide a Google access token and comma-separated spreadsheet IDs.")
     settings = Settings(
+        google_proxy=proxy,
         google_access_token=token,
         private_sheet_ids=allowed,
         webhook_url=secrets.get("webhookUrl", ""),

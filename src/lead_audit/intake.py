@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from . import sheets
+from . import google_connector, sheets
 from .connections import Settings
 from .contracts import (
     INTAKE_FIELDS,
@@ -208,6 +208,12 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
     demo = raw.get("action") == "demo"
     settings = _demo(raw) if demo else deepcopy(raw)
     inputs = _references(settings, ports)
+    if (
+        connections
+        and connections.google_proxy
+        and not any(isinstance(value, sheets.Sheet) for value in inputs.values())
+    ):
+        raise ValueError(google_connector.MISSING)
     if not inputs:
         return settings
 

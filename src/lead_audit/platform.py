@@ -21,7 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import connections
+from . import connections, google_connector
 from .contracts import ColumnMappingError, Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
@@ -67,6 +67,12 @@ class _Progress:
         if type(status) is int and 400 <= status <= 599:
             reason = f"HTTP {status}"
         elif isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
+            if exc.args[0] in (
+                google_connector.INVALID,
+                google_connector.MISSING,
+                google_connector.DENIED,
+            ):
+                return f"{exc.args[0]} No leads delivered."
             reason = {
                 "Restricted storage is required.": "storage is not restricted",
                 "Insufficient budget for the remaining events": "budget exceeded, check charges in SUMMARY",
@@ -1015,7 +1021,11 @@ async def execute(
             progress.step = "verifying live pricing and run totals"
             ports.meter = await Meter.open(client, cfg, store, charge)
         progress.step = "validating input"
-        raw, settings = connections.extract(raw)
+        raw, settings = connections.extract(
+            raw,
+            proxy_base=os.getenv("ACTOR_MCP_CONNECTOR_BASE_URL", ""),
+            run_token=getattr(cfg, "token", None),
+        )
         result, generation, guard = await _process(
             client, ports, raw, progress, cfg, settings, writer
         )
