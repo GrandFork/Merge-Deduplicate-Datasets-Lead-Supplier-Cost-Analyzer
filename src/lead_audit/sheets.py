@@ -131,24 +131,32 @@ def _cell(value: object) -> str:
     raise ValueError(_BAD_DOWNLOAD)
 
 
+def _connected_range(sheet: Sheet, session: google_connector.Session) -> str:
+    # Mobile Copy link often has no gid. A bare A1 range is resolved by
+    # Sheets against its first visible tab, without listing the other tabs.
+    if sheet.cells and not sheet.gid:
+        return sheet.cells
+    try:
+        metadata = session.read(
+            "get_spreadsheet",
+            spreadsheetId=sheet.id,
+            fields=[
+                "sheets.properties.sheetId",
+                "sheets.properties.title",
+                "sheets.properties.index",
+            ],
+        )["content"]
+        return _selection(sheet, metadata)
+    except google_connector.ConnectorError:
+        raise
+    except (ValueError, TypeError, LookupError, AttributeError):
+        raise google_connector.ConnectorError(2, "invalid tab") from None
+
+
 def _connected(sheet: Sheet, proxy: google_connector.Proxy) -> str:
     with closing(google_connector.Session(proxy)) as session:
         session.start()
-        try:
-            metadata = session.read(
-                "get_spreadsheet",
-                spreadsheetId=sheet.id,
-                fields=[
-                    "sheets.properties.sheetId",
-                    "sheets.properties.title",
-                    "sheets.properties.index",
-                ],
-            )["content"]
-            selection = _selection(sheet, metadata)
-        except google_connector.ConnectorError:
-            raise
-        except (ValueError, TypeError, LookupError, AttributeError):
-            raise google_connector.ConnectorError(2, "invalid tab") from None
+        selection = _connected_range(sheet, session)
         try:
             data = session.read("get_values", spreadsheetId=sheet.id, range=selection)["values"]
             if data == []:

@@ -40,6 +40,17 @@ _REASONS = (
     "permission denied",
     "document not found",
     "invalid arguments",
+    "method unavailable",
+    "precondition failed",
+    "insufficient access scope",
+    "authentication required",
+    "quota exceeded",
+    "service unavailable",
+    "connector policy denied",
+    "RPC rejected",
+    "RPC internal error",
+    "tool error",
+    "API disabled",
     "invalid tab",
     "invalid data",
     "empty range",
@@ -80,14 +91,51 @@ def _rejection(payload: object) -> str:
         ("tool not found", "tool unavailable"),
         ("unable to parse range", "invalid range"),
         ("not supported for this document", "unsupported document"),
+        ("unsupported file", "unsupported document"),
+        ("unsupported document", "unsupported document"),
+        ("failed_precondition", "precondition failed"),
+        ("failed precondition", "precondition failed"),
+        ("insufficient authentication scopes", "insufficient access scope"),
+        ("access_token_scope_insufficient", "insufficient access scope"),
+        ("unauthenticated", "authentication required"),
+        ("invalid_grant", "authentication required"),
+        ("invalid_token", "authentication required"),
+        ("not authorized", "authentication required"),
+        ("service_disabled", "API disabled"),
+        ("has not been used in project", "API disabled"),
+        ("tool is not allowed", "connector policy denied"),
+        ("not permitted", "connector policy denied"),
+        ("permission denied", "permission denied"),
         ("permission_denied", "permission denied"),
         ("does not have permission", "permission denied"),
+        ("resource_exhausted", "quota exceeded"),
+        ("quota exceeded", "quota exceeded"),
+        ("unavailable", "service unavailable"),
+        ("not_found", "document not found"),
         ("requested entity was not found", "document not found"),
+        ("file not found", "document not found"),
         ("invalid_argument", "invalid arguments"),
+        ("invalid argument", "invalid arguments"),
         ("invalid params", "invalid arguments"),
+        ("invalid input", "invalid arguments"),
+        ("invalid value", "invalid arguments"),
     ):
         if fragment in detail:
             return reason
+    if isinstance(payload, dict):
+        if "code" in payload and type(payload["code"]) is int:
+            return {
+                -32601: "method unavailable",
+                -32602: "invalid arguments",
+                -32603: "RPC internal error",
+                400: "invalid arguments",
+                401: "authentication required",
+                403: "permission denied",
+                404: "document not found",
+                429: "quota exceeded",
+            }.get(payload["code"], "RPC rejected")
+        if "isError" in payload:
+            return "tool error"
     return "tool rejected the request"
 
 
@@ -239,7 +287,7 @@ class Session:
         if result.get("resultType") == "input_required":
             raise ConnectorError(number, "interactive approval required")
         if result.get("isError", False) is not False:
-            raise ConnectorError(number, _rejection(result.get("content")))
+            raise ConnectorError(number, _rejection(result))
         data = result.get("structuredContent")
         if data is None:
             (block,) = result["content"]
