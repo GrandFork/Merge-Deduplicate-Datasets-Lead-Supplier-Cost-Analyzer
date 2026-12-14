@@ -1,0 +1,276 @@
+"""Shared data types and input validation for the local and hosted adapters."""
+
+import re
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    source_id: str
+    number: int
+    values: dict[str, str]
+    supplier_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    source_id: str
+    supplier_id: str
+    count: int
+    digest: str
+    version: str
+    role: str
+    mapping: dict[str, str]
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class Spec:
+    """Use parse_spec for untrusted input. Internal workflows may build a trusted Spec."""
+
+    raw: dict
+
+    @property
+    def action(self) -> str:
+        return self.raw.get("action", "compare")
+
+    @property
+    def entity(self) -> str:
+        return self.raw.get("entity", "contact")
+
+    @property
+    def batch_id(self) -> str:
+        return self.raw.get("batchId", "")
+
+    @property
+    def suppliers(self) -> list[dict]:
+        return self.raw.get("suppliers", [])
+
+    @property
+    def exclusions(self) -> list[dict]:
+        return self.raw.get("exclusions", [])
+
+
+_ID = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,255}")
+_STORAGE = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+_USD = re.compile(r"[0-9]+(?:\.[0-9]{1,6})?")
+_CREDENTIALS = {
+    "token",
+    "apikey",
+    "apitoken",
+    "password",
+    "secret",
+    "authorization",
+    "accesstoken",
+    "apifytoken",
+    "credentials",
+    "clientsecret",
+    "bearertoken",
+}
+FIELDS = frozenset(
+    {
+        "email",
+        "linkedin",
+        "name",
+        "phone",
+        "domain",
+        "company",
+        "placeId",
+        "title",
+        "companyPhone",
+        "status",
+    }
+)
+PRESETS = ("generic", "code-crafter", "compass", "harvestapi")
+
+
+def _check(condition: object, reason: str) -> None:
+    if not condition:
+        raise ValueError(reason)
+
+
+def _safe_input(value: object) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check(
+                isinstance(key, str) and re.sub("[^a-z]", "", key.lower()) not in _CREDENTIALS,
+                "Do not include credentials. Use read-only storage pickers.",
+            )
+            _safe_input(item)
+    elif isinstance(value, str) and re.match(r"^\s*[a-zA-Z][a-zA-Z0-9+.-]*://", value):
+        raise ValueError("Select a resource ID rather than a URL.")
+    elif isinstance(value, list):
+        for item in value:
+            _safe_input(item)
+
+
+def _identifier(value: object, pattern: re.Pattern = _ID) -> str:
+    if isinstance(value, str) and pattern.fullmatch(value):
+        return value
+    raise ValueError("Use a stable ID or record key without paths or URLs.")
+
+
+def _objects(items: object) -> list[dict]:
+    if isinstance(items, list) and all(isinstance(item, dict) for item in items):
+        return items
+    raise ValueError("Expected a list of objects.")
+
+
+def _money(value: object) -> None:
+    _check(
+        isinstance(value, str) and _USD.fullmatch(value),
+        "Enter a nonnegative USD amount as text with at most six decimal places.",
+    )
+
+
+def _validate_options(spec: Spec) -> None:
+    raw = spec.raw
+    _check(
+        spec.action in ("compare", "preview", "stage", "finalize", "purge"), "Unsupported action."
+    )
+    _check(
+        spec.entity in ("contact", "company", "location"), "Choose contact, company or location."
+    )
+    _check(
+        isinstance(raw.get("confirmEntity", False), bool), "Use true or false for confirmEntity."
+    )
+    for key in ("batchId", "upstreamRunId"):
+        if key in raw:
+            _identifier(raw[key])
+    if "history" in raw:
+        history = raw["history"]
+        _check(isinstance(history, dict), "History requires a scope.")
+        _identifier(history.get("scope"))
+        days = history.get("retentionDays", 180)
+        _check(type(days) is int and 1 <= days <= 180, "Choose 1–180 retention days.")
+        _check(
+            isinstance(history.get("initialize", False), bool), "Use true or false for initialize."
+        )
+        if spec.action == "compare":
+            _check(spec.batch_id, "Provide a stable batchId when comparing with history.")
+    if "maxChargeUsd" in raw:
+        _money(raw["maxChargeUsd"])
+    if "savings" in raw:
+        savings = raw["savings"]
+        _check(
+            isinstance(savings, dict), "Specify a count and unit price for the savings estimate."
+        )
+        actions = savings.get("avoidableActions")
+        _check(
+            type(actions) is int and 0 <= actions < 2**63,
+            "Use a nonnegative avoidable action count.",
+        )
+        _money(savings.get("pricePerThousandUsd"))
+
+
+def _resources(raw: dict, key: str) -> set[str]:
+    selected = raw.get(key, [])
+    _check(isinstance(selected, list), "Select storage IDs in a list.")
+    ids = {_identifier(value, _STORAGE) for value in selected}
+    _check(len(ids) == len(selected), "Select each storage resource once.")
+    if key in raw:
+        raw[key] = sorted(ids)
+    return ids
+
+
+def _bindings(spec: Spec, refs: list[dict], role: str, seen: set[str]) -> None:
+    """Selections authorize a resource. References bind it to a role, including its CSV key."""
+    raw = spec.raw
+    datasets = _resources(raw, role + "Datasets")
+    stores = _resources(raw, role + "Stores")
+    if role == "source" and "datasetId" in raw:
+        datasets.add(_identifier(raw["datasetId"], _STORAGE))
+    used_stores: set[str] = set()
+    for ref in refs:
+        value = ref.get("id")
+        if not isinstance(value, str) or value in seen:
+            raise ValueError("Provide a unique ID for each source.")
+        seen.add(value)
+        storage, separator, key = value.partition("/")
+        _identifier(storage, _STORAGE)
+        if separator:
+            _identifier(key)
+            _check(storage in stores, "Select the referenced key-value store with READ permission.")
+            used_stores.add(storage)
+        else:
+            _check(storage in datasets, "Select the referenced dataset with READ permission.")
+            datasets.remove(storage)
+        mapping = ref.get("mapping", {})
+        _check(
+            isinstance(mapping, dict)
+            and all(k in FIELDS and isinstance(v, str) and v.strip() for k, v in mapping.items()),
+            "Provide supported target fields and nonempty column names.",
+        )
+        _check(
+            ref.get("preset", "generic") in PRESETS, "Use a supported preset or generic mapping."
+        )
+        if role == "source":
+            _check(
+                ref.get("entity", spec.entity) == spec.entity,
+                "Use one entity type for every supplier.",
+            )
+    _check(not datasets and stores == used_stores, "Assign every selected resource to a source.")
+
+
+def parse_spec(raw: dict) -> Spec:
+    """Validate all references before opening any files. Canonicalize order for replay."""
+    _check(isinstance(raw, dict), "Expected an input object.")
+    _safe_input(raw)
+    raw = deepcopy(raw)
+    spec = Spec(raw)
+    _validate_options(spec)
+    needs_sources = spec.action in ("compare", "preview", "stage")
+    if "datasetId" in raw and needs_sources:
+        raw.setdefault("suppliers", [{"id": "source"}])
+    suppliers = _objects(spec.suppliers)
+    _check(
+        len(suppliers) <= 20 and (suppliers or not needs_sources),
+        "Provide one to twenty suppliers for a comparison.",
+    )
+    _check(spec.action != "stage" or len(suppliers) == 1, "Stage exactly one supplier at a time.")
+    seen: set[str] = set()
+    refs: list[dict] = []
+    ids: set[str] = set()
+    for supplier in suppliers:
+        supplier_id = _identifier(supplier.get("id"))
+        _check(supplier_id not in ids, "Use unique supplier IDs.")
+        ids.add(supplier_id)
+        _check(
+            supplier.get("entity", spec.entity) == spec.entity,
+            "Use one entity type for every supplier.",
+        )
+        label = supplier.setdefault("label", supplier_id)
+        _check(isinstance(label, str) and label.strip(), "Provide a nonempty supplier label.")
+        if "spendUsd" in supplier:
+            _money(supplier["spendUsd"])
+        for key in ("period", "scope"):
+            if key in supplier:
+                _check(
+                    isinstance(supplier[key], str) and supplier[key].strip(),
+                    "Use text for period and scope.",
+                )
+        if len(suppliers) == 1 and "datasetId" in raw and needs_sources:
+            supplier.setdefault("sources", [{"id": raw["datasetId"]}])
+        sources = _objects(supplier.get("sources", []))
+        _check(bool(sources) == needs_sources, "Assign source IDs when comparing or staging only.")
+        refs.extend(sources)
+    _bindings(spec, refs, "source", seen)
+    suppliers.sort(key=lambda x: x["id"])
+    for supplier in suppliers:
+        supplier.get("sources", []).sort(key=lambda x: x["id"])
+
+    exclusions = _objects(spec.exclusions)
+    _bindings(spec, exclusions, "crm", seen)
+    for ref in exclusions:
+        kind = ref.setdefault("type", spec.entity)
+        _check(kind in (spec.entity, "company"), "Choose a compatible suppression type.")
+        _check(isinstance(ref.get("allowEmpty", False), bool), "Use true or false for allowEmpty.")
+        if spec.action in ("stage", "finalize") or "history" in raw or "upstreamRunId" in raw:
+            ref.setdefault("maxAgeHours", 48)
+        if "maxAgeHours" in ref:
+            age = ref["maxAgeHours"]
+            _check(type(age) is int and age > 0, "Choose a positive freshness limit in hours.")
+    exclusions.sort(key=lambda x: x["id"])
+    return spec

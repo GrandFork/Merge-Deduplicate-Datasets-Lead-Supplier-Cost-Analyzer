@@ -1,0 +1,16 @@
+{
+    "actorSpecification": 1,
+    "name": "lead-supplier-cost-analyzer",
+    "title": "Merge & Deduplicate Datasets – Lead Supplier Cost Analyzer",
+    "description": "Deduplicate leads across suppliers, exclude CRM matches and measure exclusive coverage and cost per new lead.",
+    "version": "0.1",
+    "buildTag": "private",
+    "defaultMemoryMbytes": 2048,
+    "dockerfile": "../Dockerfile",
+    "readme": "../README.md",
+    "input": "./input_schema.json",
+    "output": "./output_schema.json",
+    "storages": {
+        "dataset": "./dataset_schema.json"
+    }
+}

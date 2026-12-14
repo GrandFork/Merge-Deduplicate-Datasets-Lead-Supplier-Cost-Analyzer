@@ -1,0 +1,563 @@
+"""Apify adapter for the private, unmetered build.
+
+Use only the scoped client supplied by the runtime. Failed or migrated publication
+stops on a durable hold. Never replay an unacknowledged dataset POST.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import tempfile
+import zlib
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .contracts import Spec, parse_spec
+from .delivery import Ports, verify_manifest
+from .delivery import digest as _hash
+from .delivery import encoded as _json
+from .sources import require_space as _space
+
+if TYPE_CHECKING:
+    from apify import Configuration
+    from apify_client import ApifyClientAsync
+    from apify_client._resource_clients import DatasetClientAsync as Dataset
+    from apify_client._resource_clients import KeyValueStoreClientAsync as Store
+    from apify_client._resource_clients import RequestQueueClientAsync as Queue
+
+LIMIT = 4_000_000
+CHUNK = 3_900_000
+ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+Guard = Callable[[], Awaitable[None]]
+
+
+def _check(
+    ok: object, message: str = "Resource changed, is unavailable or needs READ permission."
+) -> None:
+    if not ok:
+        raise ValueError(message)
+
+
+def normalize_event(raw: dict, actor_id: str) -> dict:
+    """Validate the implicit integration envelope before selecting a resource.
+
+    A payload is a reference, never an authorization. The restricted dataset
+    request must still succeed, even when an explicit picker ID is absent.
+    """
+    _check(isinstance(raw, dict), "Expected an Actor input object.")
+    if "payload" not in raw:
+        return raw
+    error = "Use an upstream ACTOR.RUN.SUCCEEDED event with matching run and dataset IDs."
+    payload = raw["payload"]
+    _check(isinstance(payload, dict) and payload.get("eventType") == "ACTOR.RUN.SUCCEEDED", error)
+    resource = payload.get("resource")
+    data = payload.get("eventData", {})
+    _check(isinstance(resource, dict) and isinstance(data, dict), error)
+    upstream = resource.get("actId", data.get("actorId"))
+    run = resource.get("id")
+    dataset = resource.get("defaultDatasetId")
+    _check(all(isinstance(i, str) and ID.fullmatch(i) for i in (run, upstream, dataset)), error)
+    _check(
+        resource.get("status") == "SUCCEEDED"
+        and upstream != actor_id
+        and data.get("actorId", upstream) == upstream
+        and data.get("actorRunId", run) == run
+        and raw.get("upstreamRunId", run) == run
+        and raw.get("datasetId", dataset) == dataset,
+        error,
+    )
+    try:
+        finished = datetime.fromisoformat(resource["finishedAt"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(error) from None
+    _check(finished.tzinfo is not None, error)
+    history = raw.get("history")
+    _check(
+        isinstance(history, dict) and history.get("scope") and not history.get("initialize"),
+        "Initialize history manually before enabling integrations.",
+    )
+    suppliers = raw.get("suppliers", [{"id": "source"}])
+    _check(
+        raw.get("action", "compare") in ("compare", "stage")
+        and isinstance(suppliers, list)
+        and len(suppliers) == 1
+        and isinstance(suppliers[0], dict)
+        and not raw.get("sourceStores")
+        and not raw.get("sourceDatasets"),
+        "Connect a single upstream source to compare or stage.",
+    )
+    refs = suppliers[0].get("sources", [{"id": dataset}])
+    _check(
+        isinstance(refs, list)
+        and len(refs) == 1
+        and isinstance(refs[0], dict)
+        and refs[0].get("id") == dataset,
+        error,
+    )
+    key = [run, dataset, suppliers[0].get("id"), raw["history"]["scope"]]
+    result = dict(raw)
+    del result["payload"]
+    result.update(
+        datasetId=dataset,
+        upstreamRunId=run,
+        batchId="event-" + _hash(_json(key)),
+        finishedAt=finished.astimezone(UTC).isoformat(),
+    )
+    return result
+
+
+@dataclass(frozen=True)
+class _Version:
+    resource: Dataset | Store
+    id: str
+    modified: datetime
+    count: int | None = None
+
+    async def verify(self) -> None:
+        latest = await self.resource.get()
+        _check(
+            latest
+            and latest.id == self.id
+            and latest.modified_at == self.modified
+            and (self.count is None or getattr(latest, "item_count", None) == self.count)
+        )
+
+
+async def download_dataset(
+    dataset: Dataset, path: Path, *, preview: bool, upstream_run: str | None = None
+) -> _Version:
+    meta = await dataset.get()
+    if meta is None:
+        raise ValueError("Select a readable dataset.")
+    if upstream_run is not None:
+        _check(meta.act_run_id == upstream_run, "Dataset does not belong to this run.")
+    limit = min(meta.item_count, 100) if preview else meta.item_count
+    with path.open("wb") as out:
+        for offset in range(0, limit, 2000):
+            count = min(2000, limit - offset)
+            page = await dataset.list_items(offset=offset, limit=count, clean=False, desc=False)
+            _check(
+                page.total == meta.item_count
+                and page.offset == offset
+                and page.count == len(page.items) == count
+            )
+            for row in page.items:
+                _check(isinstance(row, dict))
+                value = _json(row) + b"\n"
+                _space(path.parent, len(value))
+                out.write(value)
+    version = _Version(dataset, meta.id, meta.modified_at, meta.item_count)
+    await version.verify()
+    stamp = meta.modified_at.timestamp()
+    os.utime(path, (stamp, stamp))
+    return version
+
+
+async def download_csv(store: Store, key: str, path: Path) -> _Version:
+    meta = await store.get()
+    if meta is None:
+        raise ValueError("Select a readable CSV store.")
+    _check(not (getattr(meta, "name", None) or "").startswith("lead-audit-private-"))
+    async with store.stream_record(key) as record:
+        if record is None:
+            raise ValueError("Check the selected CSV record key and READ permission.")
+        with path.open("wb") as out:
+            async for block in record["value"].aiter_bytes():
+                _space(path.parent, len(block))
+                out.write(block)
+    version = _Version(store, meta.id, meta.modified_at)
+    await version.verify()
+    # A change to another record can refresh modifiedAt on a shared store.
+    # Creation is a conservative lower bound for the selected record's age check.
+    stamp = meta.created_at.timestamp()
+    os.utime(path, (stamp, stamp))
+    return version
+
+
+async def _resources(client: ApifyClientAsync, spec: Spec, ports: Ports) -> list[_Version]:
+    refs = [src for supplier in spec.suppliers for src in supplier.get("sources", [])]
+    versions = []
+    for index, ref in enumerate(refs + spec.exclusions):
+        id = ref["id"]
+        storage, separator, key = id.partition("/")
+        if separator:
+            path = ports.root / f"{index}.csv"
+            version = await download_csv(client.key_value_store(storage), key, path)
+        else:
+            path = ports.root / f"{index}.jsonl"
+            upstream = (
+                spec.raw.get("upstreamRunId") if storage == spec.raw.get("datasetId") else None
+            )
+            version = await download_dataset(
+                client.dataset(storage),
+                path,
+                preview=spec.action == "preview",
+                upstream_run=upstream,
+            )
+        _check(version.id == storage, "Resource ID mismatch.")
+        ports.resources[id] = path
+        if version.count is not None and ports.preview_counts is not None:
+            ports.preview_counts[id] = version.count
+        versions.append(version)
+    return versions
+
+
+def _pages(path: Path) -> Iterator[tuple[str, int]]:
+    rows: list[bytes] = []
+    size = 2
+    with path.open("rb") as stream:
+        while line := stream.readline(LIMIT):
+            row = line.strip()
+            _check(
+                line.endswith(b"\n") and row and len(row) + 2 < LIMIT, "Invalid or oversized row."
+            )
+            if len(rows) == 1000 or size + len(row) + 1 >= LIMIT:
+                yield (b"[" + b",".join(rows) + b"]").decode(), len(rows)
+                rows = []
+                size = 2
+            size += len(row) + int(bool(rows))
+            rows.append(row)
+    if rows:
+        yield (b"[" + b",".join(rows) + b"]").decode(), len(rows)
+
+
+async def _restricted(resource: Store | Queue | Dataset) -> None:
+    meta = await resource.get()
+    _check(meta and meta.general_access == "RESTRICTED", "Restricted storage is required.")
+
+
+async def publish_rows(
+    dataset: Dataset, path: Path, expected: int, guard: Guard | None = None
+) -> None:
+    # Preflight every row before the first externally visible append.
+    _check(sum(n for _, n in _pages(path)) == expected, "Output count mismatch.")
+    current = await dataset.get()
+    _check(current and current.item_count == 0, "Nonempty output held for reconciliation.")
+    offset = 0
+    for body, n in _pages(path):
+        if guard:
+            await guard()
+        await _restricted(dataset)
+        await dataset.push_items(body)
+        page = await dataset.list_items(offset=offset, limit=n, clean=False, desc=False)
+        _check(
+            page.total == offset + n
+            and page.offset == offset
+            and page.count == n
+            and _json(page.items) == _json(json.loads(body)),
+            "Unconfirmed append. Hold this run.",
+        )
+        offset += n
+    current = await dataset.get()
+    _check(
+        current and current.item_count == expected and current.general_access == "RESTRICTED",
+        "Verify the output before resuming.",
+    )
+
+
+async def _read(store: Store, key: str) -> Any:
+    record = await store.get_record(key)
+    return None if record is None else record["value"]
+
+
+async def _put(store: Store, key: str, value: dict) -> None:
+    encoded = _json(value)
+    _check(len(encoded) < LIMIT, "Manifest exceeds the permitted size.")
+    await _restricted(store)
+    await store.set_record(key, encoded, content_type="application/json; charset=utf-8")
+    _check(await _read(store, key) == value, "Record write unconfirmed.")
+
+
+async def _binary(store: Store, key: str, value: bytes, content_type: str) -> None:
+    _check(len(value) < LIMIT, "Split large report or state records before writing.")
+    await _restricted(store)
+    await store.set_record(key, value, content_type=content_type)
+    record = await store.get_record_as_bytes(key)
+    _check(record is not None and record["value"] == value, "Record write unconfirmed.")
+
+
+@dataclass
+class Generation:
+    """Private pilot. Serialize the account’s workflows under one actor-wide claim.
+
+    Keep request claims permanently. Each process gets a new nonce, including
+    during migration. A stale read of HEAD cannot win an already claimed key.
+    """
+
+    store: Store
+    queue: Queue
+    previous: dict | None
+    request_id: str
+    nonce: str
+    number: int
+
+    @classmethod
+    async def claim(cls, store: Store, queue: Queue, run_id: str) -> Generation:
+        await _restricted(store)
+        await _restricted(queue)
+        head = await _read(store, "HEAD")
+        q = await queue.get()
+        if q is None:
+            raise ValueError("State queue unavailable.")
+        if head is not None:
+            _check(
+                head.get("ready") is True
+                and head.get("queue") == q.id
+                and head.get("digest") == _hash(_json(head["files"])),
+                "State is incomplete. Review the last writer.",
+            )
+        n = head["generation"] + 1 if head else 1
+        nonce = f"{run_id}-{secrets.token_hex(16)}"
+        # A queue is used only as a uniqueness primitive. Never fetch the URL.
+        registration = await queue.add_request(
+            {"unique_key": f"generation-{n}", "url": "https://claim.invalid/", "payload": nonce}
+        )
+        _check(
+            not registration.was_already_present, "Writer active or interrupted. Inspect the claim."
+        )
+        generation = cls(store, queue, head, registration.request_id, nonce, n)
+        await generation.guard()
+        return generation
+
+    async def guard(self) -> None:
+        await _restricted(self.store)
+        await _restricted(self.queue)
+        owner = await self.queue.get_request(self.request_id)
+        _check(
+            owner
+            and owner.payload == self.nonce
+            and owner.unique_key == f"generation-{self.number}"
+            and await _read(self.store, "HEAD") == self.previous,
+            "State ownership uncertain.",
+        )
+
+    async def restore(self, root: Path) -> None:
+        root.mkdir(mode=0o700)
+        await self.guard()
+        for name, keys in (self.previous or {}).get("files", {}).items():
+            path = root / name
+            _check(not Path(name).is_absolute() and ".." not in Path(name).parts)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+                for key in keys:
+                    _check(re.fullmatch("block-[a-f0-9]{64}", key))
+                    record = await self.store.get_record_as_bytes(key)
+                    if record is None:
+                        raise ValueError("Restricted state block is missing.")
+                    packed = record["value"]
+                    _check(len(packed) < LIMIT and key == "block-" + _hash(packed))
+                    decoder = zlib.decompressobj()
+                    block = decoder.decompress(packed, CHUNK + 1)
+                    _check(decoder.eof and not decoder.unused_data and len(block) <= CHUNK)
+                    _space(root, len(block))
+                    out.write(block)
+
+    async def _head(self, files: dict, *, ready: bool) -> dict:
+        queue = await self.queue.get()
+        if queue is None:
+            raise ValueError("State queue unavailable.")
+        return {
+            "generation": self.number,
+            "queue": queue.id,
+            "files": files,
+            "digest": _hash(_json(files)),
+            "ready": ready,
+        }
+
+    async def discard_local(self) -> None:
+        """Close a rejected local attempt without publishing its scratch changes."""
+        _check(self.previous is None or self.previous.get("ready") is True)
+        head = await self._head((self.previous or {}).get("files", {}), ready=True)
+        await self.guard()
+        await _put(self.store, "HEAD", head)
+
+    async def commit(self, root: Path, finish: Guard | None = None) -> None:
+        await self.guard()
+        files: dict[str, list[str]] = {}
+        old = {k for keys in (self.previous or {}).get("files", {}).values() for k in keys}
+        live: set[str] = set()
+        for path in sorted(root.rglob("*")):
+            _check(not path.is_symlink() and path.resolve().is_relative_to(root.resolve()))
+            if path.is_dir():
+                continue
+            keys = files[str(path.relative_to(root))] = []
+            with path.open("rb") as source:
+                while block := source.read(CHUNK):
+                    packed = zlib.compress(block, 1)
+                    key = "block-" + _hash(packed)
+                    if key not in live and key not in old:
+                        await self.guard()
+                        await _binary(self.store, key, packed, "application/octet-stream")
+                    keys.append(key)
+                    live.add(key)
+        head = await self._head(files, ready=False)
+        await self.guard()
+        await _put(self.store, "HEAD", head)
+        self.previous = head
+        for key in sorted(old - live):
+            await self.guard()
+            await self.store.delete_record(key)
+        if finish:
+            await self.guard()
+            await finish()
+        await self.guard()
+        await _put(self.store, "HEAD", {**head, "ready": True})
+
+
+async def _secure(resource: Dataset | Store | Queue, ports: Ports, *, default: bool) -> None:
+    meta = await resource.get()
+    _check(
+        meta
+        and meta.user_id == ports.account
+        and meta.act_id == ports.actor_id
+        and (not default or meta.act_run_id == ports.run_id),
+        "Use only restricted storage created by this Actor.",
+    )
+    if meta is not None and meta.general_access != "RESTRICTED":
+        # Never change a user-selected resource or adopt an exposed state store.
+        _check(meta.act_run_id == ports.run_id, "Previously shared state is unsafe.")
+        await resource.update(general_access="RESTRICTED")
+    await _restricted(resource)
+
+
+async def _state(client: ApifyClientAsync, ports: Ports) -> Generation:
+    name = "lead-audit-private-" + _hash(_json([ports.account, ports.actor_id]))[:32]
+    state = client.key_value_store((await client.key_value_stores().get_or_create(name=name)).id)
+    queue = client.request_queue((await client.request_queues().get_or_create(name=name)).id)
+    await _secure(state, ports, default=False)
+    await _secure(queue, ports, default=False)
+    generation = await Generation.claim(state, queue, ports.run_id)
+    await generation.restore(ports.root / "state")
+    return generation
+
+
+async def _publish(
+    ports: Ports, result: dict, dataset: Dataset, store: Store, generation: Generation | None
+) -> None:
+    async def finish() -> None:
+        await _restricted(dataset)
+        await _put(store, "SUMMARY", result)
+
+    if result["status"] == "COMPLETE":
+        files = result["manifest"]
+        verify_manifest(ports.output, files)
+        for item in files:
+            if item["name"] == "dataset.jsonl":
+                continue
+            _check(item["name"].endswith(".csv") and item["bytes"] < LIMIT)
+            if generation:
+                await generation.guard()
+            await _binary(
+                store,
+                item["name"],
+                (ports.output / item["name"]).read_bytes(),
+                "text/csv; charset=utf-8",
+            )
+        await publish_rows(
+            dataset,
+            ports.output / "dataset.jsonl",
+            result["delivered"],
+            generation.guard if generation else None,
+        )
+    else:
+        _check(result["delivered"] == 0)
+    if generation:
+        await generation.commit(ports.root / "state", finish)
+    else:
+        await finish()
+
+
+async def execute(client: ApifyClientAsync, cfg: Configuration, raw: dict, root: Path) -> dict:
+    """Process one restricted, unmetered platform run. Inject the SDK client in tests."""
+    from .app import run
+
+    if not (
+        cfg.is_at_home
+        and cfg.actor_permission_level == "LIMITED_PERMISSIONS"
+        and (cfg.actor_pricing_info is None or cfg.actor_pricing_info.pricing_model == "FREE")
+        and cfg.user_id
+        and cfg.actor_id
+        and cfg.actor_run_id
+        and cfg.default_dataset_id
+        and cfg.default_key_value_store_id
+        and cfg.default_request_queue_id
+    ):
+        raise ValueError("Use an unmetered private Actor with Limited permissions.")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ports = Ports(
+        root,
+        {},
+        account=cfg.user_id,
+        actor_id=cfg.actor_id,
+        run_id=cfg.actor_run_id,
+        preview_counts={},
+        ceiling=str(cfg.max_total_charge_usd) if cfg.max_total_charge_usd is not None else None,
+    )
+    dataset = client.dataset(cfg.default_dataset_id)
+    store = client.key_value_store(cfg.default_key_value_store_id)
+    queue = client.request_queue(cfg.default_request_queue_id)
+    for output in (dataset, store, queue):
+        await _secure(output, ports, default=True)
+    # Migration can overlap the original process. Never restart publication
+    # against the same default storages, even for a stateless comparison.
+    lock = await queue.add_request({"unique_key": "single-writer", "url": "https://claim.invalid/"})
+    current = await dataset.get()
+    _check(
+        not lock.was_already_present
+        and await _read(store, "SUMMARY") is None
+        and current
+        and current.item_count == 0,
+        "Existing publication requires reconciliation.",
+    )
+    await _put(store, "SUMMARY", {"status": "INCOMPLETE", "delivered": 0})
+    normalized = normalize_event(raw, cfg.actor_id)
+    spec = parse_spec(normalized)
+    persistent = spec.action != "preview" and ("history" in spec.raw or spec.action != "compare")
+    if persistent:
+        _check(os.getenv("LEAD_AUDIT_PRIVATE_STATE") == "1", "Restricted state pilot is disabled.")
+    versions = await _resources(client, spec, ports)
+    generation = await _state(client, ports) if persistent else None
+    # The local engine and final read-only version checks precede publication.
+    # A confirmed rejection here leaves the previous generation unchanged.
+    try:
+        result = await run(normalized, ports, normalized=True)
+        for version in versions:
+            await version.verify()
+    except ValueError as exc:
+        # A specialized error (e.g. an ambiguous ledger receipt) stays held.
+        if generation and type(exc) is ValueError:
+            await generation.discard_local()
+        raise
+    result["simulated"] = True
+    await _publish(ports, result, dataset, store, generation)
+    return result
+
+
+async def main() -> None:
+    """Apify entry point. SDK retries must be off for append-only writes."""
+    from apify import Actor
+
+    async with Actor:
+        try:
+            with tempfile.TemporaryDirectory(prefix="lead-audit-") as folder:
+                result = await execute(
+                    Actor.new_client(max_retries=0),
+                    Actor.configuration,
+                    await Actor.get_input(),
+                    Path(folder),
+                )
+            Actor.status_message = "Lead comparison · " + result["status"]
+            if result["status"] == "HELD":
+                Actor.exit_code = 1
+        except Exception:  # noqa: BLE001
+            # The SDK logs unhandled exception values, including URLs and record data.
+            Actor.exit_code = 1
+            Actor.status_message = (
+                "Delivery held. Check READ access, settings and the restricted run summary."
+            )

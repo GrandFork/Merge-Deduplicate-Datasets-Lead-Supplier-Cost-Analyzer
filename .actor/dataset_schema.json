@@ -1,0 +1,28 @@
+{
+    "actorSpecification": 1,
+    "fields": {},
+    "views": {
+        "clean": {
+            "title": "Clean leads",
+            "transformation": {
+                "fields": [
+                    "leadId", "entity", "name", "company", "email", "linkedin", "domain",
+                    "placeId", "supplierIds", "exclusiveTo", "batchId"
+                ]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "leadId": { "label": "Lead ID", "format": "text" },
+                    "supplierIds": { "label": "Contributing suppliers", "format": "array" },
+                    "exclusiveTo": { "label": "Exclusive to", "format": "text" }
+                }
+            }
+        },
+        "provenance": {
+            "title": "All fields and provenance",
+            "transformation": {},
+            "display": { "component": "table" }
+        }
+    }
+}

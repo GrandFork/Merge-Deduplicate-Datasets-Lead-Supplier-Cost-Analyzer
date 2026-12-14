@@ -1,0 +1,116 @@
+{
+    "schemaVersion": 1,
+    "title": "Compare suppliers or clean a source",
+    "description": "Start with Preview to check mappings. Use read-only storage selections. Scheduled and history workflows require a private test configuration. All fee figures are simulated.",
+    "type": "object",
+    "properties": {
+        "action": {
+            "title": "Action",
+            "description": "Preview checks field coverage. Compare delivers immediately. Stage saves a single supplier for a grouped comparison. Finalize closes a group. Purge runs retention cleanup.",
+            "type": "string",
+            "editor": "select",
+            "enum": ["preview", "compare", "stage", "finalize", "purge"],
+            "enumTitles": ["Preview field mappings", "Compare suppliers or clean one source", "Stage one supplier", "Finalize a group", "Purge expired records"],
+            "default": "compare",
+            "prefill": "preview"
+        },
+        "entity": {
+            "title": "Identity type",
+            "description": "Use one type for the whole comparison.",
+            "type": "string",
+            "editor": "select",
+            "enum": ["contact", "company", "location"],
+            "enumTitles": ["Contacts", "Companies", "Individual locations"],
+            "default": "contact"
+        },
+        "datasetId": {
+            "title": "Single source or upstream dataset",
+            "description": "Choose one dataset to clean immediately or connect a successful upstream run.",
+            "type": "string",
+            "editor": "resourcePicker",
+            "resourceType": "dataset",
+            "resourcePermissions": ["READ"]
+        },
+        "sourceDatasets": {
+            "title": "Supplier datasets",
+            "description": "Select all datasets for the comparison. Assign each by ID under Suppliers.",
+            "type": "array",
+            "editor": "resourcePicker",
+            "resourceType": "dataset",
+            "resourcePermissions": ["READ"]
+        },
+        "sourceStores": {
+            "title": "Supplier CSV stores",
+            "description": "Upload UTF-8 CSV records to a key-value store, select it here and reference each record as storeId/KEY under Suppliers.",
+            "type": "array",
+            "editor": "resourcePicker",
+            "resourceType": "keyValueStore",
+            "resourcePermissions": ["READ"]
+        },
+        "suppliers": {
+            "title": "Suppliers",
+            "description": "Enter up to 20 objects. Each needs a stable id and may include label, spendUsd as decimal text, period, scope and sources. Each source needs id and may include mapping and preset.",
+            "type": "array",
+            "editor": "json",
+            "maxItems": 20
+        },
+        "crmDatasets": {
+            "title": "Required exclusion datasets",
+            "description": "Every selected CRM or suppression dataset must be readable and listed under Exclusions.",
+            "type": "array",
+            "editor": "resourcePicker",
+            "resourceType": "dataset",
+            "resourcePermissions": ["READ"]
+        },
+        "crmStores": {
+            "title": "Required exclusion CSV stores",
+            "description": "Select stores for required CSV records. Use a fresh store for each timestamped CRM export.",
+            "type": "array",
+            "editor": "resourcePicker",
+            "resourceType": "keyValueStore",
+            "resourcePermissions": ["READ"]
+        },
+        "exclusions": {
+            "title": "Exclusions",
+            "description": "Give each required list an id, type and optional mapping. Scheduled runs default to maxAgeHours of 48. Set allowEmpty only for a known empty list.",
+            "type": "array",
+            "editor": "json"
+        },
+        "history": {
+            "title": "Previous deliveries",
+            "description": "Omit for a one-off comparison. Supply a scope and optional retentionDays up to 180. Use initialize only for the first manual run.",
+            "type": "object",
+            "editor": "json"
+        },
+        "batchId": {
+            "title": "Manual batch ID",
+            "description": "Use a unique, stable ID for this delivery with history. Leave blank for integration callbacks.",
+            "type": "string",
+            "editor": "textfield"
+        },
+        "group": {
+            "title": "Daily group",
+            "description": "Provide id, expected supplier IDs and firstWindow as a UTC date. Supply window only for a manual backfill or resolution.",
+            "type": "object",
+            "editor": "json"
+        },
+        "maxChargeUsd": {
+            "title": "Run ceiling in USD",
+            "description": "Optional lower cap on the simulated fee. Enter a nonnegative decimal with up to six decimal places.",
+            "type": "string",
+            "editor": "textfield"
+        },
+        "savings": {
+            "title": "Avoided downstream actions",
+            "description": "Optional estimate using avoidableActions and pricePerThousandUsd. Supply both only when supported by evidence.",
+            "type": "object",
+            "editor": "json"
+        },
+        "confirmEntity": {
+            "title": "Confirm identity type",
+            "description": "Enable only after verifying that mixed-looking fields describe the selected type.",
+            "type": "boolean",
+            "default": false
+        }
+    }
+}

@@ -1,0 +1,32 @@
+{
+    "actorOutputSchemaVersion": 1,
+    "title": "Delivery and supplier comparison",
+    "properties": {
+        "summary": {
+            "type": "string",
+            "title": "Status, counts and file manifest",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
+        },
+        "dataset": {
+            "type": "string",
+            "title": "Clean leads",
+            "description": "Use only after a successful, complete delivery.",
+            "template": "{{links.apiDefaultDatasetUrl}}/items"
+        },
+        "suppliers": {
+            "type": "string",
+            "title": "Supplier costs and coverage",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUPPLIERS.csv"
+        },
+        "overlap": {
+            "type": "string",
+            "title": "Pairwise overlap",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OVERLAP.csv"
+        },
+        "files": {
+            "type": "string",
+            "title": "Audit and lost coverage files",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
+        }
+    }
+}
