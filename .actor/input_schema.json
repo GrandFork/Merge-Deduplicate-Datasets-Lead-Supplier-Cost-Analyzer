@@ -422,12 +422,7 @@
             "uniqueItems": true,
             "items": {
                 "type": "string",
-                "enum": [
-                    "email",
-                    "linkedin",
-                    "phone",
-                    "customId"
-                ]
+                "pattern": "^(email|linkedin|phone|customId)$"
             },
             "sectionCaption": "Matching and filters",
             "sectionDescription": "Exact matches are automatic. Conflicting identifiers are held for review. Filters only affect supplier rows."
@@ -451,13 +446,13 @@
         },
         "filters": {
             "title": "Keep rows that meet these rules",
-            "description": "Use mapped fields or original columns. Example [{\"field\":\"country\",\"op\":\"in\",\"value\":[\"US\",\"CA\"]}]. Omit value for empty or notEmpty.",
+            "description": "Use mapped fields or original columns. Example [{\"field\":\"country\",\"op\":\"in\",\"value\":[\"US\",\"CA\"]}]. Omit value for empty and notEmpty. Use a list of 1–100 values for in and notIn, or a single value for other comparisons.",
             "type": "array",
             "editor": "json",
             "maxItems": 50,
             "items": {
                 "type": "object",
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "required": [
                     "field",
                     "op"
@@ -490,25 +485,6 @@
                             "empty",
                             "notEmpty"
                         ]
-                    },
-                    "value": {
-                        "title": "Comparison value",
-                        "description": "A scalar or a list of values for in and notIn.",
-                        "type": [
-                            "string",
-                            "number",
-                            "boolean",
-                            "array"
-                        ],
-                        "items": {
-                            "type": [
-                                "string",
-                                "number",
-                                "boolean"
-                            ]
-                        },
-                        "minItems": 1,
-                        "maxItems": 100
                     }
                 }
             }
