@@ -12,6 +12,8 @@ from typing import Literal
 
 MAX_BYTES = 16_000_000
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+_STATELESS = "2026-07-28"
+_CLIENT = {"name": "lead-supplier-cost-analyzer", "version": "0.3"}
 INVALID = "Clear both Advanced Google fields when using a saved connection."
 PICKER = "Reselect the Google Sheets connection from the Apify picker."
 UNAVAILABLE = "Apify did not provide a usable Google connector route."
@@ -45,7 +47,17 @@ _REASONS = (
     "insufficient access scope",
     "authentication required",
     "quota exceeded",
+    "file not found or unavailable",
+    "file unavailable",
+    "account unavailable",
+    "agent client required",
+    "administrator policy",
+    "upstream 503",
+    "temporary unavailability",
     "service unavailable",
+    "connector unavailable",
+    "RPC unavailable",
+    "read unavailable",
     "connector policy denied",
     "RPC rejected",
     "RPC internal error",
@@ -84,9 +96,12 @@ def _rejection(payload: object) -> str:
     # Never echo remote text. It may contain a sheet link or account information.
     detail = str(payload)[:4096].lower()
     for fragment, reason in (
+        ("agentic", "agent client required"),
+        ("adminpolicyblock", "administrator policy"),
+        ("administrator has blocked", "administrator policy"),
         ("missingrequiredclientcapability", "interactive approval required"),
         ("input_required", "interactive approval required"),
-        ("elicitation required", "interactive approval required"),
+        ("elicitation", "interactive approval required"),
         ("unknown tool", "tool unavailable"),
         ("tool not found", "tool unavailable"),
         ("unable to parse range", "invalid range"),
@@ -110,7 +125,7 @@ def _rejection(payload: object) -> str:
         ("does not have permission", "permission denied"),
         ("resource_exhausted", "quota exceeded"),
         ("quota exceeded", "quota exceeded"),
-        ("unavailable", "service unavailable"),
+        ("not found or unavailable", "file not found or unavailable"),
         ("not_found", "document not found"),
         ("requested entity was not found", "document not found"),
         ("file not found", "document not found"),
@@ -122,6 +137,28 @@ def _rejection(payload: object) -> str:
     ):
         if fragment in detail:
             return reason
+    if "unavailable" in detail:
+        # Unavailability of one file is not evidence of a service outage.
+        if re.search(r"\b503\b", detail):
+            return "upstream 503"
+        for fragments, reason in (
+            (
+                ("your account", "this account", "consumer", "this user", "your domain"),
+                "account unavailable",
+            ),
+            (("document", "spreadsheet", "file", "resource", "not found"), "file unavailable"),
+            (("temporar", "try again later", "retry later"), "temporary unavailability"),
+            (("connector", "mcp server", "proxy"), "connector unavailable"),
+            (("tool",), "tool unavailable"),
+            (("service", "server", "backend"), "service unavailable"),
+        ):
+            if any(fragment in detail for fragment in fragments):
+                return reason
+        return (
+            "RPC unavailable"
+            if isinstance(payload, dict) and "code" in payload
+            else "read unavailable"
+        )
     if isinstance(payload, dict):
         if "code" in payload and type(payload["code"]) is int:
             return {
@@ -269,12 +306,17 @@ class Session:
             client.close()
 
     def start(self) -> None:
+        if self.proxy.worker:
+            # Google Workspace supports stateless tool calls through the worker.
+            # Do not claim interactive approval support in a headless Actor.
+            self.headers["MCP-Protocol-Version"] = _STATELESS
+            return
         result = self._post(
             "initialize",
             1,
             protocolVersion=_VERSIONS[0],
             capabilities={},
-            clientInfo={"name": "lead-supplier-cost-analyzer", "version": "0.3"},
+            clientInfo=_CLIENT,
         )
         if result.get("protocolVersion") not in _VERSIONS:
             raise ConnectorError(1, "unsupported protocol")
@@ -283,7 +325,15 @@ class Session:
 
     def read(self, name: Literal["get_spreadsheet", "get_values"], **arguments: object) -> dict:
         number = 2 if name == "get_spreadsheet" else 3
-        result = self._post("tools/call", number, name=name, arguments=arguments)
+        params: dict[str, object] = {"name": name, "arguments": arguments}
+        if self.headers.get("MCP-Protocol-Version") == _STATELESS:
+            self.headers.update({"Mcp-Method": "tools/call", "Mcp-Name": name})
+            params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": _STATELESS,
+                "io.modelcontextprotocol/clientInfo": _CLIENT,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        result = self._post("tools/call", number, **params)
         if result.get("resultType") == "input_required":
             raise ConnectorError(number, "interactive approval required")
         if result.get("isError", False) is not False:
