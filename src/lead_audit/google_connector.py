@@ -5,6 +5,7 @@ import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass
+from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
 from ipaddress import IPv4Address
 from typing import Literal
@@ -33,38 +34,16 @@ _REASONS = (
     "tool rejected the request",
     "unsupported protocol",
     "unsupported document",
+    "interactive approval required",
+    "tool unavailable",
+    "invalid range",
     "permission denied",
     "document not found",
     "invalid arguments",
     "invalid tab",
     "invalid data",
     "empty range",
-    *(
-        f"HTTP {code}"
-        for code in (
-            200,
-            301,
-            302,
-            307,
-            308,
-            400,
-            401,
-            403,
-            404,
-            405,
-            406,
-            408,
-            409,
-            413,
-            415,
-            422,
-            429,
-            500,
-            502,
-            503,
-            504,
-        )
-    ),
+    *(f"HTTP {code.value}" for code in HTTPStatus),
 )
 MESSAGES = frozenset(
     f"Google connector {stage} failed ({reason})."
@@ -94,6 +73,12 @@ def _rejection(payload: object) -> str:
     # Never echo remote text. It may contain a sheet link or account information.
     detail = str(payload)[:4096].lower()
     for fragment, reason in (
+        ("missingrequiredclientcapability", "interactive approval required"),
+        ("input_required", "interactive approval required"),
+        ("elicitation required", "interactive approval required"),
+        ("unknown tool", "tool unavailable"),
+        ("tool not found", "tool unavailable"),
+        ("unable to parse range", "invalid range"),
         ("not supported for this document", "unsupported document"),
         ("permission_denied", "permission denied"),
         ("does not have permission", "permission denied"),
@@ -201,7 +186,9 @@ class Session:
                 "POST", self.proxy.path, body=json.dumps(request).encode(), headers=self.headers
             )
             response = client.getresponse()
-            if number is None and response.status == 202:
+            # A notification has no JSON-RPC reply. Some proxies return No Content
+            # instead of Accepted. All requests with an id still require a result.
+            if number is None and response.status in (202, 204):
                 return {}
             if response.status != 200 or number is None:
                 raise ConnectorError(number, f"HTTP {response.status}")
@@ -249,6 +236,8 @@ class Session:
     def read(self, name: Literal["get_spreadsheet", "get_values"], **arguments: object) -> dict:
         number = 2 if name == "get_spreadsheet" else 3
         result = self._post("tools/call", number, name=name, arguments=arguments)
+        if result.get("resultType") == "input_required":
+            raise ConnectorError(number, "interactive approval required")
         if result.get("isError", False) is not False:
             raise ConnectorError(number, _rejection(result.get("content")))
         data = result.get("structuredContent")
