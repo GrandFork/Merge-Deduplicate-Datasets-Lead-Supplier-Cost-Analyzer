@@ -207,7 +207,7 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
     if fees:
         add(
             [
-                "Simulated Actor fee",
+                "Simulated Actor fee" if summary.get("simulated", True) else "Actor fee",
                 fees["totalUsd"],
                 "Separate from spend",
                 "Includes scan and delivery fees",
@@ -216,7 +216,7 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         )
     if (savings := summary.get("netSavingsEstimateUsd")) is not None:
         add(
-            ["Estimated net savings", savings, "", "Avoided processing cost less simulated fees"],
+            ["Estimated net savings", savings, "", "Avoided processing cost less Actor fees"],
             [_TEXT, _USD, _TEXT, _TEXT],
         )
     if suppliers > 1:

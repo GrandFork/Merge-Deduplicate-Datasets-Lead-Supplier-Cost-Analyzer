@@ -8,9 +8,13 @@ import re
 import socket
 import ssl
 from contextlib import suppress
+from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit
 
 from .delivery import digest, encoded, safe_id
+
+if TYPE_CHECKING:
+    from .connections import Settings
 
 _TIMEOUT = 5.0
 _EVENT = "lead-audit.completed"
@@ -40,8 +44,15 @@ def _host_allowed(host: str) -> bool:
         )
 
 
-def _endpoint() -> SplitResult:
-    value = os.environ.get("LEAD_AUDIT_WEBHOOK_URL", "")
+def _receiver(connections: "Settings | None") -> tuple[SplitResult, str]:
+    if connections is None:  # Offline CLI only.
+        value = os.getenv("LEAD_AUDIT_WEBHOOK_URL", "")
+        secret = os.getenv("LEAD_AUDIT_WEBHOOK_SECRET", "")
+    else:
+        value = connections.webhook_url
+        secret = connections.webhook_secret
+        if not secret or secret in (connections.google_access_token, value):
+            raise ValueError("Provide a separate webhook signing secret.")
     try:
         url = urlsplit(value)
         if (
@@ -55,19 +66,25 @@ def _endpoint() -> SplitResult:
             and not url.netloc.endswith(":")
             and url.port != 0
         ):
-            return url
+            return url, secret
     except ValueError:
         pass  # Do not expose the URL or its components in validation errors.
-    raise ValueError("Configure LEAD_AUDIT_WEBHOOK_URL with a public HTTPS endpoint.")
+    field = "LEAD_AUDIT_WEBHOOK_URL" if connections is None else "webhookUrl"
+    raise ValueError(f"Configure {field} with a public HTTPS endpoint.")
 
 
-def validate_webhook(raw: dict) -> None:
+def validate_webhook(raw: dict, *, connections: "Settings | None" = None) -> None:
     """Validate configuration locally. Resolve and pin the address only when sending."""
     enabled = raw.get("webhook", False)
     if not isinstance(enabled, bool):
         raise ValueError("Use true or false for webhook.")  # noqa: TRY004
+    if connections is not None:
+        if not enabled and (connections.webhook_url or connections.webhook_secret):
+            raise ValueError("Enable webhook to confirm you control the receiver.")
+        if enabled and raw.get("action", "compare") not in ("compare", "finalize"):
+            raise ValueError("Send results after compare or finalize.")
     if enabled and not raw.get("demo"):
-        _endpoint()
+        _receiver(connections)
 
 
 def _message(result: dict, event_id: str) -> bytes:
@@ -90,7 +107,7 @@ def _message(result: dict, event_id: str) -> bytes:
     return encoded({**data, "action": result["action"], "status": "COMPLETE"})
 
 
-async def _post(url: SplitResult, event_id: str, body: bytes) -> bool:
+async def _post(url: SplitResult, event_id: str, body: bytes, secret: str) -> bool:
     host, port = url.hostname, url.port or 443
     addresses = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     ips = [str(info[4][0]) for info in addresses]
@@ -116,7 +133,6 @@ async def _post(url: SplitResult, event_id: str, body: bytes) -> bool:
             "Connection: close",
             f"Idempotency-Key: {event_id}",
         ]
-        secret = os.environ.get("LEAD_AUDIT_WEBHOOK_SECRET")
         if secret:
             signature = hmac.digest(secret.encode(), body, "sha256").hex()
             headers.append(f"X-Lead-Audit-Signature: sha256={signature}")
@@ -130,7 +146,7 @@ async def _post(url: SplitResult, event_id: str, body: bytes) -> bool:
             await writer.wait_closed()
 
 
-async def notify(raw: dict, result: dict) -> dict:
+async def notify(raw: dict, result: dict, *, connections: "Settings | None" = None) -> dict:
     """Call only after publication succeeds. Never retry an ambiguous acknowledgment."""
     if (
         raw.get("webhook") is not True
@@ -144,7 +160,8 @@ async def notify(raw: dict, result: dict) -> dict:
     event_id = digest(encoded([_EVENT, result.get("runId")]))
     try:
         async with asyncio.timeout(_TIMEOUT):
-            sent = await _post(_endpoint(), event_id, _message(result, event_id))
+            url, secret = _receiver(connections)
+            sent = await _post(url, event_id, _message(result, event_id), secret)
     except Exception:  # noqa: BLE001
         # A remote error can contain secrets. Never log it or demote the delivery.
         sent = False

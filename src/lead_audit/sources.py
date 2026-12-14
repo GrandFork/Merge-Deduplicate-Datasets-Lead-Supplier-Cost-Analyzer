@@ -389,6 +389,7 @@ async def preview(
 ) -> dict:
     """Read a bounded sample only. Trusted picker counts may describe a larger dataset."""
     from .billing import quote
+    from .delivery import charges
 
     details = []
     total: int | None = 0
@@ -455,7 +456,7 @@ async def preview(
         "sources": details,
         "supplierRows": total,
         "delivered": 0,
-        "charges": {"source-row": 0, "new-lead": 0, "totalUsd": "0.000000"},
+        "charges": charges(),
         "minimumScanUsd": format(quote(total, 0), ".6f") if total is not None else None,
         "maximumChargeUsd": format(quote(total, total), ".6f") if total is not None else None,
     }

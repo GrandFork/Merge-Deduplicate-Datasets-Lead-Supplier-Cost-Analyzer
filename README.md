@@ -1,20 +1,35 @@
 # Lead Supplier Cost Analyzer
 
-**Version 0.2.0 · Private evaluation**
+Which supplier would you miss if you dropped it? Compare up to 20 lists and see how many usable contacts, companies or locations each contributes exclusively. Export one row per eligible lead, a supplier cost breakdown and an audit of duplicates, CRM matches and review decisions.
 
-Compare up to 20 suppliers, deliver one record per eligible contact, company or location, and see how much coverage each supplier adds. Use the Excel report to compare spend, cost per lead and the effect of removing a supplier. The Actor simulates its own fee. Apify platform usage may still apply.
+**Private pilot · 0.3** Use synthetic inputs for evaluation. Hosted billing, recovery and account isolation still need live verification. A usable lead passes your matching and exclusion rules. The Actor does not verify deliverability, enrich data, write to your CRM or contact anyone.
 
 ## Start with the demo
 
-Use the private, unmetered Actor with Limited permissions, restricted storage and sharing disabled. Keep the six root items together when importing the Apify package, including the hidden `.actor` folder. The default memory is 2,048 MB.
+Open the Actor in your Apify account. No local installation is required. Use Limited permissions, restricted storage and disabled run sharing. If importing a private copy, keep `.actor`, `src`, `Dockerfile`, `README.md`, `pyproject.toml` and `uv.lock` together at the build root. The default memory is 2,048 MB.
 
-Choose **Try a built-in comparison** in the Action menu and leave the other fields at their defaults. The equivalent JSON is `{"action":"demo"}`. The synthetic demo needs no account connections. It never sends a webhook or writes delivery history.
+Choose **Try a free built-in comparison** in the Action menu and leave the other fields at their defaults. The equivalent JSON is `{"action":"demo"}`. The synthetic demo needs no account connections. It never sends a webhook or writes delivery history.
 
 Open **Excel report** or `REPORT.xlsx` in the default key-value store. North and South supplied 11 rows. Three leads qualified, including one shared lead. Two rows matched the CRM, three rows went to review, one was filtered and two were duplicate copies. The two suppliers cost $21 together, or $7 per eligible lead. The same CRM record matched two supplier rows on three keys in total. The reference file lists each match separately.
 
+## What a comparison costs
+
+The pilot uses two events. Check the run's pricing before starting. Local and private unmetered comparisons simulate these amounts. Separate platform usage may apply to unmetered tests.
+
+| Event | USD per unit | Per 1,000 | What counts in a paid run |
+| --- | ---: | ---: | --- |
+| `source-row` | $0.000004 | $0.004 | Each supplier row processed on compare or stage, including filtered, duplicate, excluded and held rows |
+| `new-lead` | $0.000220 | $0.22 | Each eligible lead written to the default dataset and read back for verification on compare or finalize |
+
+For 100,000 rows and 80,000 deliveries, the fee is $0.40 + $17.60 = **$18.00**. With zero deliveries, the same fresh scan costs **$0.40**. Demo, preview, validation, CRM and history lookups, cleanup, reports, notifications, waiting and recognized replays add no events. Each new one-off comparison is a new purchase.
+
+Multiply the two counts in `SUMMARY.charges` by the unit rates above and compare the sum with `totalUsd` and the run's Apify event counts. A stage incurs scan fees even if its group never completes. Finalization charges for deliveries only. `combinedCharges` includes earlier stages, including superseded paid stages. Avoid adding those charges twice.
+
+Set `maxChargeUsd` as a decimal string such as `"1.00"` to lower the Apify run limit. The lower limit applies, including zero. A budget shortfall before scanning blocks processing. If delivery exceeds the remaining budget after scanning, the scan can still cost money and no clean dataset is released. Interrupted runs can leave partial data and charges.
+
 ## Bring your own lists
 
-For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Review coverage, sampled filter counts and missing keys in `SUMMARY`. Switch to **Compare** when ready. For several lists, put the input inside each supplier's `sources`. A source takes exactly one of the following.
+For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Review coverage, sampled filter counts and missing keys in `SUMMARY`. The preview samples up to 100 rows per source. Switch to **Compare suppliers or clean one source** when ready. For several lists, put the input inside each supplier's `sources`. A source takes exactly one of the following.
 
 | Field | Contents |
 | --- | --- |
@@ -52,6 +67,19 @@ Use the same source formats inside `exclusions` for one-off checks. History, sch
 
 The two lists share Ava. Bea matches CRM row 1. Nia is exclusive to B. The result contains two eligible contacts at $10.50 each. Check the `customFields` entries for the original regions. When entering costs use decimal strings, for example `"spendUsd":"200000"`.
 
+### Sample output from this comparison
+
+Selected fields from the synthetic dataset, shown as JSON Lines.
+
+```jsonl
+{"name":"Nia Shah","customId":"003","supplierIds":["B"],"exclusiveTo":"B"}
+{"name":"Ava Lane","customId":"001","supplierIds":["A","B"],"exclusiveTo":null}
+```
+
+Dropping A would leave both leads. Dropping B would lose Nia, half of the eligible list. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The simulated Actor fee for four scanned rows and two deliveries is **$0.000456**, separate from $21 in supplier spend.
+
+Use matching periods and markets for cost comparisons. Shared leads count once in combined coverage. Unavailable prices, incompatible scopes or periods and zero denominators can leave costs blank. Use a new comparison with the remaining lists to evaluate multiple removals.
+
 ## Choose how contacts match
 
 Exact matching is automatic. By default the Actor matches contacts by email and LinkedIn, companies by domain and locations by place ID. Keep `matchBy` unset for the default behavior. For contacts, list the exact keys you want in priority order. The list replaces the defaults. All selected keys can link rows or suppress a CRM match. A custom order gives higher-priority keys precedence when choosing a representative. Conflicting values for one selected key type trigger review. A positive CRM match takes precedence and suppresses all linked copies.
@@ -86,11 +114,13 @@ Each of up to 50 `filters` has a `field`, `op` and, where needed, `value`. Use m
 
 `preserveCustomFields` defaults to true. Clean leads retain unmapped fields grouped by supplier under `customFields`. Each entry records `sourceId`, the data row and the original `fields` object. This keeps both suppliers' values even when they disagree. Look at `conflicts` and `fieldSources` for differences and origins. Set `preserveCustomFields` to false to omit those extra fields.
 
-## Google Sheets and results webhooks
+## Connect Google Sheets or a results webhook
 
-Google Sheets integration is read-only. Use a public link only for data already intended for public access. For private sheets, set the secret environment variable `LEAD_AUDIT_GOOGLE_TOKEN` to a valid read-only OAuth access token and `LEAD_AUDIT_GOOGLE_SHEET_IDS` to a comma-separated list of authorized spreadsheet IDs. Use the Sheets API read-only scope. Refresh the token outside the Actor when it expires. Reads use the first tab unless a gid is given. The response limit is 16,000,000 bytes. Keep credentials out of Actor input.
+Use the encrypted top-level fields in the Apify input form. Leave unused connections empty. Keep credentials out of source objects, URLs shared with support, pasted rows and ordinary text fields. Each connection uses the settings you provide for this run.
 
-To enable results notifications, set `LEAD_AUDIT_WEBHOOK_URL` to your public HTTPS receiver in the private deployment's secret environment and turn on `webhook` for a comparison or finalization. Optionally set `LEAD_AUDIT_WEBHOOK_SECRET`. Verify `X-Lead-Audit-Signature` against `sha256=` followed by the lowercase hex HMAC-SHA-256 of the raw request body. Deduplicate on `Idempotency-Key`.
+**Google Sheets.** Use a public link only for data already intended for public access. For private tabs, enter a read-only Google OAuth access token with the `spreadsheets.readonly` scope in `googleAccessToken` and the comma-separated spreadsheet IDs in `privateSheetIds`. Select the same spreadsheets in your sources. The first tab is used unless you specify a gid. The response limit is 16,000,000 bytes. Renew expired tokens yourself or use a restricted Apify export for recurring work. Denied private reads stop the run.
+
+**Webhook.** Enter a public HTTPS endpoint you control in `webhookUrl`, share a dedicated signing secret with your receiver via `webhookSecret`, then set `webhook` to true to confirm control and opt in. Verify `X-Lead-Audit-Signature` against `sha256=` plus the lowercase hexadecimal HMAC-SHA256 of the raw body using that secret. Compare in constant time and deduplicate on `Idempotency-Key`.
 
 One POST follows verified completion, including a valid zero-lead run. The `lead-audit.completed` event includes a stable event ID, run ID, action, status, scan and delivery counts, supplier spend, unit cost and hosted output storage IDs when available. Contact rows, credentials and input links stay out of the message. The receiver has five seconds to acknowledge with a 2xx response. Check `WEBHOOK` in Apify or `WEBHOOK.json` locally for `SENT` or `FAILED`. A delivery failure leaves the verified comparison intact. There are no automatic retries. Demo runs, previews, stages, holds and replays never send.
 
@@ -107,4 +137,34 @@ Use a successful `COMPLETE` run with action `compare` or `finalize` for downstre
 | `CRM_MATCHES-*.csv` | One row per direct key match. The two source IDs and one-based data row numbers identify the matching records. Indirectly suppressed copies are in the audit. |
 | `SMART_MATCHES-*.csv` | References to both records and the reason for a suggested or automatic match when smart matching is enabled. |
 
-The simulated rate remains $0.002 per 1,000 supplier rows scanned plus $0.22 per 1,000 leads delivered. Supplier spend is separate. For privately configured hosted history, set `LEAD_AUDIT_PRIVATE_STATE=1` only after arranging restricted storage. Keep it unset for a one-off comparison or demo.
+## Repeat deliveries and automate safely
+
+Hosted history, callbacks that depend on history, daily groups and purge are disabled by default during the pilot. In an enabled installation, initialize once on a manual comparison with `"history":{"scope":"acquisition","initialize":true}` and a unique `batchId`. Omit `initialize` thereafter. Use the same scope, entity and matching settings, and a fresh ID for each intended batch. A recognized completed batch returns a receipt. Reusing its ID with changed data can be rejected.
+
+For upstream success integrations, select the completed run's dataset with read access. Bind `datasetId` to `{{resource.defaultDatasetId}}` and omit the manual batch ID. A repeated recognized callback does not deliver twice. For daily groups, stage one input per expected supplier and finalize after the UTC day closes. A waiting or staged result has no deliverable list.
+
+**Before forwarding leads**, require Apify status `SUCCEEDED`, a matching `SUMMARY` for the same run with action `compare` or `finalize`, status `COMPLETE` and a positive `delivered` count equal to the dataset size. Process that run ID once. A notification alone is insufficient.
+
+## Privacy and deletion
+
+- Grant READ only to the required datasets and stores. Use separate accounts for clients requiring isolation. A history scope is a grouping label inside an account.
+- Temporary comparison copies are separate from saved Actor inputs, tasks, outputs and billing receipts. Pasted values remain in input. Restrict access, delete saved inputs and run stores when no longer needed, and remove downloaded files and backups separately. Revoke Google access and rotate signing secrets when retiring connections.
+- History uses keyed fingerprints with a default lifetime of 180 days. Staged snapshots include mapped values and retained custom fields. Finalization clears staged data. Cleanup removes expired history and eligible unclaimed stages after their retention periods. Unclaimed stages normally expire after seven days. Frozen batches stay available for reconciliation.
+- Schedule `purge` for the same entity, scope and group when history is enabled. Expiration alone does not erase stored data. Deleting the shared history store and queue affects all workflows for the account and Actor. Resolve holds and retire all scopes first.
+
+## Optional local evaluation
+
+With the private source package, Python 3.12 and uv, save the two-supplier JSON above as `sample.json` in the project root. On Linux or macOS, run the following in a private folder. Use a new run ID for each test.
+
+```sh
+uv sync --frozen --no-dev
+PYTHONPATH=src .venv/bin/python -m lead_audit sample.json --root .local --run-id sample-01
+```
+
+Open `.local/runs/sample-01/SUMMARY.json` and `REPORT.xlsx` in that directory. Local files stay on your machine until you remove them. This example uses simulated fees and requires no external connections.
+
+## Interrupted runs and support
+
+Pause schedules and isolate partial results if a run fails, shows `HELD`, lacks a complete summary or has inconsistent counts. Preserve the run and its receipts. Avoid restarting or deleting evidence while charges are uncertain. Have the operator compare the original event counts, output ranges and manifest before authorizing any replacement. Hosted recovery still requires private validation.
+
+For help, contact the Actor owner privately with the run ID, build, action, status, event counts and a redacted error. Use a synthetic example to reproduce a problem. Omit customer rows, access links, keys and tokens.

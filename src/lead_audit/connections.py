@@ -1,0 +1,55 @@
+"""Separate decrypted, run-local credentials from all ordinary Actor options."""
+
+import re
+from dataclasses import dataclass
+
+from .notifications import validate_webhook
+
+SHEET_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+SECRET_FIELDS = frozenset({"googleAccessToken", "privateSheetIds", "webhookUrl", "webhookSecret"})
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Settings:
+    google_access_token: str = ""
+    private_sheet_ids: frozenset[str] = frozenset()
+    webhook_url: str = ""
+    webhook_secret: str = ""
+
+
+def extract(raw: dict) -> tuple[dict, Settings]:
+    """Always return explicit settings, even for a hosted run with no connections."""
+    if not isinstance(raw, dict):
+        raise ValueError("Expected an input object.")  # noqa: TRY004
+    clean = raw.copy()
+    secrets = {}
+    for name in SECRET_FIELDS.intersection(raw):
+        value = clean.pop(name)
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or not value.isprintable()
+            or value.lstrip().startswith(("ENCRYPTED_VALUE:", "ENCRYPTED_JSON:"))
+        ):
+            raise ValueError("Provide valid decrypted connection settings or omit unused fields.")
+        secrets[name] = value
+    if secrets and clean.get("action") == "demo":
+        raise ValueError("Run the demo without connection settings.")
+
+    token = secrets.get("googleAccessToken", "")
+    ids = secrets.get("privateSheetIds", "")
+    allowed = frozenset(item.strip() for item in ids.split(",")) if ids else frozenset()
+    if (token or allowed) and (
+        not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token)
+        or not allowed
+        or not all(SHEET_ID.fullmatch(item) for item in allowed)
+    ):
+        raise ValueError("Provide a Google access token and comma-separated spreadsheet IDs.")
+    settings = Settings(
+        google_access_token=token,
+        private_sheet_ids=allowed,
+        webhook_url=secrets.get("webhookUrl", ""),
+        webhook_secret=secrets.get("webhookSecret", ""),
+    )
+    validate_webhook(clean, connections=settings)
+    return clean, settings

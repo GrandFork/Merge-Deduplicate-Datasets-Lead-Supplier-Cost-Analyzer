@@ -1,7 +1,7 @@
 {
     "schemaVersion": 1,
     "title": "Compare suppliers or clean a source",
-    "description": "Run the synthetic demo, preview field coverage or compare lead lists. Choose a single quick source or assign sources under Suppliers. All fees are simulated. Pasted data is part of your Actor input. Keep inputs and results private.",
+    "description": "The demo and field preview are free. Paid runs cost $0.004 per 1,000 supplier rows processed and $0.22 per 1,000 verified new leads delivered. Each accepted stage incurs scan fees even if its group never finishes. Finalize charges only for delivery. Pasted data is part of your Actor input. Keep inputs and results private.",
     "type": "object",
     "additionalProperties": false,
     "properties": {
@@ -19,7 +19,7 @@
                 "purge"
             ],
             "enumTitles": [
-                "Try a built-in comparison",
+                "Try a free built-in comparison",
                 "Preview field mappings",
                 "Compare suppliers or clean one source",
                 "Stage one supplier",
@@ -68,7 +68,7 @@
         },
         "googleSheet": {
             "title": "Google Sheets URL or ID",
-            "description": "Use a sheet link with its gid or a spreadsheet ID. Private sheets need a configured read-only token and approved ID.",
+            "description": "Use a link with its gid or a spreadsheet ID. For private data, also enter your Google access token and list the ID below.",
             "type": "string",
             "editor": "textfield"
         },
@@ -77,6 +77,20 @@
             "description": "Choose an A1 range including the header on the selected tab, such as A1:G2000.",
             "type": "string",
             "editor": "textfield"
+        },
+        "googleAccessToken": {
+            "title": "Google access token",
+            "description": "For private Sheets only. Use your own read-only Google Sheets access token. Renew expired tokens before running again.",
+            "type": "string",
+            "editor": "textfield",
+            "isSecret": true
+        },
+        "privateSheetIds": {
+            "title": "Private spreadsheet IDs",
+            "description": "List the spreadsheet IDs you authorize this run to read with your token, separated by commas. Include private supplier and exclusion sheets. All other sheets use public access.",
+            "type": "string",
+            "editor": "textfield",
+            "isSecret": true
         },
         "datasetId": {
             "title": "Single source or upstream dataset",
@@ -254,7 +268,7 @@
                                 "googleSheet": {
                                     "type": "string",
                                     "title": "Google Sheets URL or ID",
-                                    "description": "Use a sheet link with its gid or a spreadsheet ID. Private sheets need a configured read-only token and approved ID."
+                                    "description": "Use a link with its gid or a spreadsheet ID. For private data, enter your token and authorize the ID under Private spreadsheet IDs."
                                 },
                                 "sheetRange": {
                                     "type": "string",
@@ -402,7 +416,7 @@
                     "googleSheet": {
                         "type": "string",
                         "title": "Google Sheets URL or ID",
-                        "description": "Use a sheet link with its gid or a spreadsheet ID. Private sheets need a configured read-only token and approved ID."
+                        "description": "Use a link with its gid or a spreadsheet ID. For private data, enter your token and authorize the ID under Private spreadsheet IDs."
                     },
                     "sheetRange": {
                         "type": "string",
@@ -520,10 +534,24 @@
         },
         "webhook": {
             "title": "Send a results webhook",
-            "description": "Send a summary after verified delivery to the configured HTTPS endpoint. Requires LEAD_AUDIT_WEBHOOK_URL. No contact rows are sent.",
+            "description": "Enable to confirm you control the receiver and request a signed summary after Compare or Finalize completes. No contact rows are sent. Both fields below are required when enabled.",
             "type": "boolean",
             "editor": "checkbox",
             "default": false
+        },
+        "webhookUrl": {
+            "title": "Receiver URL",
+            "description": "Enter your public HTTPS endpoint. Redirects are disabled. Leave blank when the webhook is off.",
+            "type": "string",
+            "editor": "textfield",
+            "isSecret": true
+        },
+        "webhookSecret": {
+            "title": "Webhook signing secret",
+            "description": "Use a dedicated random secret shared with your receiver to verify the HMAC-SHA256 signature over the raw request body. Leave blank when the webhook is off.",
+            "type": "string",
+            "editor": "textfield",
+            "isSecret": true
         },
         "history": {
             "title": "Previous deliveries",
@@ -624,7 +652,7 @@
         },
         "maxChargeUsd": {
             "title": "Run ceiling in USD",
-            "description": "Optional lower cap on the simulated fee. Enter a nonnegative decimal with up to six decimal places.",
+            "description": "Optionally set a lower spending cap for this run. Enter zero or a positive USD amount with up to six decimal places. Completed scans can incur fees even if the cap stops delivery.",
             "type": "string",
             "editor": "textfield"
         },

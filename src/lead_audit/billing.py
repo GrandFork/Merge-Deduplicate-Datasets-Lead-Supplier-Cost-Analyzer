@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-_RATES = {"source-row": 2, "new-lead": 220}
+_RATES = {"source-row": 4, "new-lead": 220}
 _MILLION = Decimal(1_000_000)
 
 

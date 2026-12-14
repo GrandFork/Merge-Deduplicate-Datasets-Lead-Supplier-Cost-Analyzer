@@ -324,6 +324,8 @@ async def stage(spec: Spec, snapshot: Snapshot, ports: Ports) -> dict:
             if ledger.counts()["source-row"] != snapshot.count:
                 raise billing.Held("The staged scan is unconfirmed. Reconcile before retrying.")
             ledger.finish()
+            if ports.meter:
+                await ports.meter.scanned(snapshot.count - paid, _digest(meta))
         except ValueError:
             charged = ledger.counts()["source-row"] - paid
             held = _summary("HELD", day, scanned=charged, **receipt)

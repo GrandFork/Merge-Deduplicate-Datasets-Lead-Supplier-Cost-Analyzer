@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import sheets
+from .connections import Settings
 from .contracts import (
     INTAKE_FIELDS,
     _check,
@@ -197,7 +198,7 @@ def _references(raw: dict, ports: Ports) -> dict[str, bytes | sheets.Sheet]:
     return inputs
 
 
-async def prepare(raw: dict, ports: Ports) -> dict:
+async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = None) -> dict:
     """Check every binding before network access. The run owner removes temporary files."""
     _check(isinstance(raw, dict), "Expected an input object.")
     validate_field_names(raw)
@@ -218,7 +219,7 @@ async def prepare(raw: dict, ports: Ports) -> dict:
     ports.root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for key, data in inputs.items():
         if isinstance(data, sheets.Sheet):
-            text = await asyncio.to_thread(sheets.download, data)
+            text = await asyncio.to_thread(sheets.download, data, connections=connections)
             data = _table(_text(text, sheets.MAX_BYTES), ",")
         require_space(ports.root, len(data))
         suffix = ".csv" if "/" in key else ".jsonl"

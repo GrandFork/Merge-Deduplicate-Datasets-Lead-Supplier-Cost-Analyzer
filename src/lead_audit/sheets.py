@@ -1,4 +1,4 @@
-"""Bounded Google Sheets reads. Never forward a user URL or accept caller credentials."""
+"""Bounded Google Sheets reads with credentials scoped to selected spreadsheet IDs."""
 
 import csv
 import io
@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+from .connections import SHEET_ID, Settings
+
 MAX_BYTES = 16_000_000
-_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _RANGE = re.compile(
     r"[a-zA-Z]{1,3}[1-9][0-9]*|[a-zA-Z]{1,3}(?:[1-9][0-9]*)?:[a-zA-Z]{1,3}(?:[1-9][0-9]*)?|[1-9][0-9]*:[1-9][0-9]*"
 )
@@ -29,7 +30,7 @@ def parse_sheet(value: str, cells: object = "") -> Sheet:
     """Only use the spreadsheet ID, numeric tab ID and tab-relative A1 coordinates."""
     if not isinstance(cells, str) or (cells and (len(cells) > 40 or not _RANGE.fullmatch(cells))):
         raise ValueError("Use an A1 range within the selected Google Sheets tab.")
-    if _ID.fullmatch(value):
+    if SHEET_ID.fullmatch(value):
         return Sheet(value, "", cells)
     if not re.fullmatch(r"https://docs\.google\.com/[!-~]{1,1024}", value):
         raise ValueError(_BAD_LINK)
@@ -120,11 +121,16 @@ def _private(sheet: Sheet, token: str) -> str:
     return out.getvalue()
 
 
-def download(sheet: Sheet) -> str:
-    allowed = {i.strip() for i in os.getenv("LEAD_AUDIT_GOOGLE_SHEET_IDS", "").split(",")}
+def download(sheet: Sheet, *, connections: Settings | None = None) -> str:
+    if connections is None:  # Offline CLI only. Hosted calls always supply explicit settings.
+        allowed = os.getenv("LEAD_AUDIT_GOOGLE_SHEET_IDS", "").split(",")
+        connections = Settings(
+            google_access_token=os.getenv("LEAD_AUDIT_GOOGLE_TOKEN", ""),
+            private_sheet_ids=frozenset(item.strip() for item in allowed),
+        )
     try:
-        if sheet.id in allowed:
-            token = os.environ["LEAD_AUDIT_GOOGLE_TOKEN"]
+        if sheet.id in connections.private_sheet_ids:
+            token = connections.google_access_token
             if not re.fullmatch(r"[!-~]+", token):
                 raise ValueError
             return _private(sheet, token)

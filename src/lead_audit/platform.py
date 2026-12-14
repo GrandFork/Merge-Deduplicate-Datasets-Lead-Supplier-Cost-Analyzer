@@ -1,4 +1,4 @@
-"""Apify adapter for the private, unmetered build.
+"""Apify adapter for private simulations and metered pilot runs.
 
 Use only the scoped client supplied by the runtime. Failed or migrated publication
 stops on a durable hold. Never replay an unacknowledged dataset POST.
@@ -21,10 +21,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import connections
 from .contracts import Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
 from .delivery import encoded as _json
+from .meter import Charge, Meter, verify_run
 from .sources import require_space as _space
 
 if TYPE_CHECKING:
@@ -58,7 +60,9 @@ class _Progress:
         elif isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
             reason = {
                 "Restricted storage is required.": "storage is not restricted",
-                "Insufficient budget for the remaining events": "simulated budget exceeded",
+                "Insufficient budget for the remaining events": "budget exceeded, check charges in SUMMARY",
+                "Reconcile the restricted billing records and Apify event counts before continuing.": "compare BILLING records with run event counts",
+                "Check the effective Apify event rates, pricing model and platform cost settings.": "check Apify event rates and platform cost settings",
                 "Nonempty output held for reconciliation.": "output already contains rows",
                 "Unconfirmed append. Hold this run.": "unexpected dataset contents",
                 "Dataset counts did not settle.": "row count still unconfirmed",
@@ -156,30 +160,92 @@ def normalize_event(raw: dict, actor_id: str) -> dict:
 class _Version:
     resource: Dataset | Store
     id: str
+    owner: str
+    actor: str | None
+    run: str | None
+    name: str | None
+    created: datetime
     modified: datetime
     count: int | None = None
+
+    @classmethod
+    def capture(
+        cls,
+        resource: Dataset | Store,
+        meta: Any,
+        ports: Ports | None,
+        expected_id: str | None,
+        count: int | None = None,
+    ) -> _Version:
+        """Check authorization before the first page or CSV byte is requested."""
+        name = getattr(meta, "name", None)
+        _check(
+            meta.user_id
+            and meta.general_access == "RESTRICTED"
+            and (expected_id is None or meta.id == expected_id)
+            and not (name or "").startswith("lead-audit-private-")
+        )
+        if ports is not None:
+            _check(
+                meta.user_id == ports.account
+                and meta.act_run_id != ports.run_id
+                # A prior clean dataset can be selected. The Actor's stores
+                # hold run inputs, billing journals and private history.
+                and (count is not None or meta.act_id != ports.actor_id)
+            )
+        return cls(
+            resource,
+            meta.id,
+            meta.user_id,
+            meta.act_id,
+            meta.act_run_id,
+            name,
+            meta.created_at,
+            meta.modified_at,
+            count,
+        )
 
     async def verify(self) -> None:
         latest = await self.resource.get()
         _check(
             latest
             and latest.id == self.id
+            and latest.user_id == self.owner
+            and latest.general_access == "RESTRICTED"
+            and latest.act_id == self.actor
+            and latest.act_run_id == self.run
+            and getattr(latest, "name", None) == self.name
+            and latest.created_at == self.created
             and latest.modified_at == self.modified
             and (self.count is None or getattr(latest, "item_count", None) == self.count)
         )
 
 
 async def download_dataset(
-    dataset: Dataset, path: Path, *, preview: bool, upstream_run: str | None = None
+    dataset: Dataset,
+    path: Path,
+    *,
+    preview: bool,
+    upstream_run: str | None = None,
+    upstream_actor: str | None = None,
+    ports: Ports | None = None,
+    expected_id: str | None = None,
 ) -> _Version:
     meta = await dataset.get()
     if meta is None:
         raise ValueError("Select a readable dataset.")
+    version = _Version.capture(dataset, meta, ports, expected_id, meta.item_count)
     if upstream_run is not None:
-        _check(meta.act_run_id == upstream_run, "Dataset does not belong to this run.")
+        _check(
+            meta.act_run_id == upstream_run
+            and (upstream_actor is None or meta.act_id == upstream_actor),
+            "Dataset does not belong to this run.",
+        )
     limit = min(meta.item_count, 100) if preview else meta.item_count
     with path.open("wb") as out:
         for offset in range(0, limit, 2000):
+            if offset:
+                await version.verify()
             count = min(2000, limit - offset)
             page = await dataset.list_items(offset=offset, limit=count, clean=False, desc=False)
             _check(
@@ -192,18 +258,24 @@ async def download_dataset(
                 value = _json(row) + b"\n"
                 _space(path.parent, len(value))
                 out.write(value)
-    version = _Version(dataset, meta.id, meta.modified_at, meta.item_count)
     await version.verify()
     stamp = meta.modified_at.timestamp()
     os.utime(path, (stamp, stamp))
     return version
 
 
-async def download_csv(store: Store, key: str, path: Path) -> _Version:
+async def download_csv(
+    store: Store,
+    key: str,
+    path: Path,
+    *,
+    ports: Ports | None = None,
+    expected_id: str | None = None,
+) -> _Version:
     meta = await store.get()
     if meta is None:
         raise ValueError("Select a readable CSV store.")
-    _check(not (getattr(meta, "name", None) or "").startswith("lead-audit-private-"))
+    version = _Version.capture(store, meta, ports, expected_id)
     async with store.stream_record(key) as record:
         if record is None:
             raise ValueError("Check the selected CSV record key and READ permission.")
@@ -211,7 +283,6 @@ async def download_csv(store: Store, key: str, path: Path) -> _Version:
             async for block in record["value"].aiter_bytes():
                 _space(path.parent, len(block))
                 out.write(block)
-    version = _Version(store, meta.id, meta.modified_at)
     await version.verify()
     # A change to another record can refresh modifiedAt on a shared store.
     # Creation is a conservative lower bound for the selected record's age check.
@@ -220,19 +291,40 @@ async def download_csv(store: Store, key: str, path: Path) -> _Version:
     return version
 
 
-async def _resources(client: ApifyClientAsync, spec: Spec, ports: Ports) -> list[_Version]:
+async def _resources(
+    client: ApifyClientAsync,
+    spec: Spec,
+    ports: Ports,
+    *,
+    callback: dict | None = None,
+) -> list[_Version]:
+    # normalize_event has already checked the envelope. Bind its claims to
+    # the scoped READ and platform metadata, including implicit integrations.
+    upstream_actor = None
+    if callback is not None:
+        run, data = callback["resource"], callback.get("eventData", {})
+        _check(
+            all(
+                item.get("userId", ports.account) == ports.account for item in (callback, run, data)
+            )
+        )
+        upstream_actor = run.get("actId", data.get("actorId"))
     refs = [src for supplier in spec.suppliers for src in supplier.get("sources", [])]
     versions = []
-    for index, ref in enumerate(refs + spec.exclusions):
+    for ref in refs + spec.exclusions:
         id = ref["id"]
         if id in ports.resources and ports.resources[id] in ports.temporary_inputs:
             continue
         storage, separator, key = id.partition("/")
+        suffix = ".csv" if separator else ".jsonl"
+        with tempfile.NamedTemporaryFile(dir=ports.root, suffix=suffix, delete=False) as file:
+            path = Path(file.name)
+            ports.temporary_inputs.append(path)
         if separator:
-            path = ports.root / f"{index}.csv"
-            version = await download_csv(client.key_value_store(storage), key, path)
+            version = await download_csv(
+                client.key_value_store(storage), key, path, ports=ports, expected_id=storage
+            )
         else:
-            path = ports.root / f"{index}.jsonl"
             upstream = (
                 spec.raw.get("upstreamRunId") if storage == spec.raw.get("datasetId") else None
             )
@@ -241,8 +333,10 @@ async def _resources(client: ApifyClientAsync, spec: Spec, ports: Ports) -> list
                 path,
                 preview=spec.action == "preview",
                 upstream_run=upstream,
+                upstream_actor=upstream_actor,
+                ports=ports,
+                expected_id=storage,
             )
-        _check(version.id == storage, "Resource ID mismatch.")
         ports.resources[id] = path
         if version.count is not None and ports.preview_counts is not None:
             ports.preview_counts[id] = version.count
@@ -311,6 +405,7 @@ async def publish_rows(
     guard: Guard | None = None,
     *,
     progress: _Progress | None = None,
+    meter: Meter | None = None,
 ) -> None:
     # Preflight every row before the first externally visible append.
     progress = progress or _Progress()
@@ -326,6 +421,9 @@ async def publish_rows(
     offset = 0
     for body, n in _pages(path):
         progress.step = "checking write access"
+        if meter:
+            fingerprint = _hash(_json(json.loads(body)))
+            await meter.before_append(offset, n, fingerprint)
         if guard:
             await guard()
         await _restricted(dataset)
@@ -333,6 +431,9 @@ async def publish_rows(
         await dataset.push_items(body)
         progress.step = "verifying the saved leads"
         await _verify_append(dataset, offset, body, final=offset + n == expected)
+        if meter:
+            progress.step = "confirming delivery charges"
+            await meter.delivered(offset, n, fingerprint)
         offset += n
     _check(offset == expected, "Output count mismatch.")
 
@@ -372,6 +473,7 @@ class Generation:
     request_id: str
     nonce: str
     number: int
+    check_access: Guard
     binding: str | None = None
 
     @classmethod
@@ -384,9 +486,16 @@ class Generation:
         binding: str | None = None,
         allow_legacy: bool = True,
         initialize: bool = False,
+        verify_identity: Guard | None = None,
     ) -> Generation:
-        await _restricted(store)
-        await _restricted(queue)
+        async def restricted() -> None:
+            await _restricted(store)
+            await _restricted(queue)
+
+        # Hosted claims verify identity and restricted access together on
+        # every guard. Standalone callers have no configured storage pair.
+        check_access = verify_identity or restricted
+        await check_access()
         head = await _read(store, "HEAD")
         q = await queue.get()
         if q is None:
@@ -415,13 +524,14 @@ class Generation:
         _check(
             not registration.was_already_present, "Writer active or interrupted. Inspect the claim."
         )
-        generation = cls(store, queue, head, registration.request_id, nonce, n, binding)
+        generation = cls(
+            store, queue, head, registration.request_id, nonce, n, check_access, binding
+        )
         await generation.guard()
         return generation
 
     async def guard(self) -> None:
-        await _restricted(self.store)
-        await _restricted(self.queue)
+        await self.check_access()
         owner = await self.queue.get_request(self.request_id)
         _check(
             owner
@@ -505,18 +615,30 @@ class Generation:
         await _put(self.store, "HEAD", {**head, "ready": True})
 
 
-async def _secure_run(resource: Dataset | Store | Queue, ports: Ports) -> None:
+async def _secure_run(
+    resource: Dataset | Store | Queue, ports: Ports, expected_id: str | None = None
+) -> None:
     meta = await resource.get()
-    _check(
-        meta
-        and meta.user_id == ports.account
-        and meta.act_id == ports.actor_id
-        and meta.act_run_id == ports.run_id,
-        "Use only restricted storage created by this Actor.",
-    )
-    if meta is not None and meta.general_access != "RESTRICTED":
+    if meta is None:
+        raise ValueError("Restricted storage is required.")
+    target = expected_id if expected_id is not None else meta.id
+
+    def owned(item: Any) -> None:
+        _check(
+            item
+            and item.id == target
+            and item.user_id == ports.account
+            and item.act_id == ports.actor_id
+            and item.act_run_id == ports.run_id,
+            "Use only restricted storage created by this Actor.",
+        )
+
+    owned(meta)
+    if meta.general_access != "RESTRICTED":
         await resource.update(general_access="RESTRICTED")
-    await _restricted(resource)
+    latest = await resource.get()
+    owned(latest)
+    _check(latest and latest.general_access == "RESTRICTED", "Restricted storage is required.")
 
 
 async def _empty_history(store: Store, queue: Queue) -> None:
@@ -524,6 +646,10 @@ async def _empty_history(store: Store, queue: Queue) -> None:
     meta = await queue.get()
     keys = await store.list_keys(limit=1)
     requests = await queue.list_requests(limit=1)
+    _check(
+        not any(getattr(item, "unique_key", None) == "generation-1" for item in requests.items),
+        "Writer active or interrupted. Inspect the claim.",
+    )
     _check(
         meta
         and meta.total_request_count
@@ -560,8 +686,8 @@ async def _state(
         "History identity mismatch.",
     )
 
-    async def verify() -> tuple[bool, bool]:
-        linked = restricted = True
+    async def verify() -> bool:
+        restricted = True
         for resource, selected in ((state, s), (queue, q)):
             meta = await resource.get()
             if meta is None:
@@ -577,11 +703,10 @@ async def _state(
                     ),
                     "History identity mismatch.",
                 )
-                linked = linked and item.act_id == ports.actor_id
             restricted = restricted and meta.general_access == "RESTRICTED"
-        return linked, restricted
+        return restricted
 
-    linked, restricted = await verify()
+    restricted = await verify()
     initialize = spec.raw.get("history", {}).get("initialize") is True
     if not restricted:
         # Never adopt existing shared data. Check the entire pair before changing access.
@@ -590,13 +715,21 @@ async def _state(
         await _empty_history(state, queue)
         for resource in (state, queue):
             await resource.update(general_access="RESTRICTED")
-        linked, restricted = await verify()
-        _check(restricted, "Restricted storage is required.")
+
+    async def verify_identity() -> None:
+        _check(await verify(), "Restricted storage is required.")
 
     progress.step = "claiming private history"
-    binding = _hash(_json([ports.account, ports.actor_id, s.id, q.id]))
+    mode = "PPE" if ports.meter else "SIMULATION"
+    binding = _hash(_json(["0.3", mode, ports.account, ports.actor_id, s.id, q.id]))
     generation = await Generation.claim(
-        state, queue, ports.run_id, binding=binding, allow_legacy=linked, initialize=initialize
+        state,
+        queue,
+        ports.run_id,
+        binding=binding,
+        allow_legacy=False,
+        initialize=initialize,
+        verify_identity=verify_identity,
     )
     progress.step = "restoring private history"
     await generation.restore(ports.root / "state")
@@ -610,30 +743,66 @@ async def _publish(
     store: Store,
     generation: Generation | None,
     *,
+    guard: Guard,
     progress: _Progress | None = None,
 ) -> None:
     progress = progress or _Progress()
 
+    async def reconcile() -> None:
+        await guard()
+        end = result["delivered"]
+        current = await dataset.get()
+        tail = await dataset.list_items(offset=end, limit=1, clean=False, desc=False)
+        _check(
+            current
+            and current.item_count == tail.total == tail.offset == end
+            and tail.count == 0
+            and not tail.items,
+            "Unconfirmed append. Hold this run.",
+        )
+        if ports.meter:
+            await ports.meter.reconcile()
+            _check(ports.meter.receipt() == result["charges"], "Event counts disagree.")
+
     async def finish() -> None:
         progress.step = "saving the final summary"
-        await _restricted(dataset)
+        await reconcile()
         # A lost acknowledgement must never cause a second, contradictory PUT.
         progress.summary_attempted = True
         await _put(store, "SUMMARY", result)
         progress.step = "confirming the saved state"
 
+    async def rows() -> None:
+        await publish_rows(
+            dataset,
+            ports.output / "dataset.jsonl",
+            result["delivered"],
+            guard,
+            progress=progress,
+            meter=None if ports.demo else ports.meter,
+        )
+
     if result["status"] == "COMPLETE":
         progress.step = "checking the delivery files"
         files = result["manifest"]
         verify_manifest(ports.output, files)
-        progress.step = "saving the reports"
         for item in files:
             if item["name"] == "dataset.jsonl":
                 continue
             workbook = item["name"] == "REPORT.xlsx"
             _check((workbook or item["name"].endswith(".csv")) and item["bytes"] < LIMIT)
-            if generation:
-                await generation.guard()
+        if ports.meter:
+            if not ports.demo:
+                await ports.meter.reconcile()
+                ports.meter.require("new-lead", result["delivered"])
+            await rows()
+            await reconcile()
+        progress.step = "saving the reports"
+        for item in files:
+            if item["name"] == "dataset.jsonl":
+                continue
+            workbook = item["name"] == "REPORT.xlsx"
+            await guard()
             await _binary(
                 store,
                 item["name"],
@@ -642,17 +811,13 @@ async def _publish(
                 if workbook
                 else "text/csv; charset=utf-8",
             )
-        await publish_rows(
-            dataset,
-            ports.output / "dataset.jsonl",
-            result["delivered"],
-            generation.guard if generation else None,
-            progress=progress,
-        )
+        if not ports.meter:
+            await rows()
     else:
         _check(result["delivered"] == 0)
     if generation:
         progress.step = "saving private history"
+        await reconcile()
         await generation.commit(ports.root / "state", finish)
     else:
         await finish()
@@ -719,7 +884,7 @@ async def _overview(
     target = aliases.get("datasets", {}).get("overview")
     _check(target and target != cfg.default_dataset_id, "Missing run results dataset.")
     overview = client.dataset(target)
-    await _secure_run(overview, ports)
+    await _secure_run(overview, ports, expected_id=target)
     meta = await overview.get()
     _check(meta and meta.id == target and meta.item_count == 0)
     page = await overview.list_items(offset=0, limit=1, clean=False, desc=False)
@@ -737,14 +902,16 @@ async def execute(
     root: Path,
     *,
     progress: _Progress | None = None,
+    charge: Charge | None = None,
 ) -> dict:
-    """Process one restricted, unmetered platform run. Inject the SDK client in tests."""
+    """Process a single run. Only the platform can select the effective pricing mode."""
     progress = progress or _Progress()
     progress.step = "checking the Actor configuration"
+    model = cfg.actor_pricing_info.pricing_model if cfg.actor_pricing_info is not None else "FREE"
     if not (
         cfg.is_at_home
         and cfg.actor_permission_level == "LIMITED_PERMISSIONS"
-        and (cfg.actor_pricing_info is None or cfg.actor_pricing_info.pricing_model == "FREE")
+        and model in ("FREE", "PAY_PER_EVENT")
         and cfg.user_id
         and cfg.actor_id
         and cfg.actor_run_id
@@ -752,7 +919,9 @@ async def execute(
         and cfg.default_key_value_store_id
         and cfg.default_request_queue_id
     ):
-        raise ValueError("Use an unmetered private Actor with Limited permissions.")
+        raise ValueError("Verify the Actor configuration, pricing and Limited permissions.")
+    progress.step = "checking live run identity and pricing"
+    verify_run(await client.run(cfg.actor_run_id).get(), cfg)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     ports = Ports(
         root,
@@ -761,17 +930,24 @@ async def execute(
         actor_id=cfg.actor_id,
         run_id=cfg.actor_run_id,
         preview_counts={},
-        ceiling=str(cfg.max_total_charge_usd) if cfg.max_total_charge_usd is not None else None,
     )
     progress.step = "securing run storage"
     dataset = client.dataset(cfg.default_dataset_id)
     store = client.key_value_store(cfg.default_key_value_store_id)
     queue = client.request_queue(cfg.default_request_queue_id)
-    for output in (dataset, store, queue):
-        await _secure_run(output, ports)
+    bindings = (
+        (dataset, cfg.default_dataset_id),
+        (store, cfg.default_key_value_store_id),
+        (queue, cfg.default_request_queue_id),
+    )
+    for output, expected_id in bindings:
+        await _secure_run(output, ports, expected_id=expected_id)
     # Migration can overlap the original process. Never restart publication
     # against the same default storages, even for a stateless comparison.
-    lock = await queue.add_request({"unique_key": "single-writer", "url": "https://claim.invalid/"})
+    nonce = secrets.token_hex(16)
+    lock = await queue.add_request(
+        {"unique_key": "single-writer", "url": "https://claim.invalid/", "payload": nonce}
+    )
     current = await dataset.get()
     _check(
         not lock.was_already_present
@@ -780,17 +956,49 @@ async def execute(
         and current.item_count == 0,
         "Existing publication requires reconciliation.",
     )
+
+    async def owner(resource: Any, expected: str) -> None:
+        meta = await resource.get()
+        _check(
+            meta
+            and meta.id == expected
+            and meta.user_id == ports.account
+            and meta.act_id == ports.actor_id
+            and meta.act_run_id == ports.run_id
+            and meta.general_access == "RESTRICTED",
+            "State ownership uncertain.",
+        )
+
+    async def writer() -> None:
+        await asyncio.gather(*(owner(obj, key) for obj, key in bindings))
+        claim = await queue.get_request(lock.request_id)
+        _check(
+            claim and claim.unique_key == "single-writer" and claim.payload == nonce,
+            "State ownership uncertain.",
+        )
+
+    await writer()
     # Keep work in progress in the private local journal. An open record viewer
     # can retain the first value it sees, so SUMMARY only gets a terminal result.
     progress.summary_attempted = False
     try:
-        result, generation = await _process(client, ports, raw, progress, cfg)
-        await _publish(ports, result, dataset, store, generation, progress=progress)
+        if model == "PAY_PER_EVENT":
+            progress.step = "verifying live pricing and run totals"
+            ports.meter = await Meter.open(client, cfg, store, charge)
+        progress.step = "validating input"
+        raw, settings = connections.extract(raw)
+        result, generation, guard = await _process(
+            client, ports, raw, progress, cfg, settings, writer
+        )
+        await _publish(ports, result, dataset, store, generation, progress=progress, guard=guard)
     except Exception as exc:
         if not progress.summary_attempted:
             # Fail closed even when a remote append was only partially observed.
             # Do not turn an error reporting failure into a new delivery attempt.
             with suppress(Exception):
+                await owner(store, cfg.default_key_value_store_id)
+                claim = await queue.get_request(lock.request_id)
+                _check(claim and claim.unique_key == "single-writer" and claim.payload == nonce)
                 if await _read(store, "SUMMARY") is None:
                     await _put(
                         store,
@@ -800,6 +1008,13 @@ async def execute(
                             "delivered": 0,
                             "runId": ports.run_id,
                             "message": progress.failure(exc),
+                            **(ports.meter.evidence() if ports.meter else {}),
+                            **(
+                                {"reasonCode": "BUDGET_EXCEEDED"}
+                                if isinstance(exc, ValueError)
+                                and exc.args == ("Insufficient budget for the remaining events",)
+                                else {}
+                            ),
                         },
                     )
         raise
@@ -818,6 +1033,7 @@ async def execute(
                 datasetId=cfg.default_dataset_id,
                 keyValueStoreId=cfg.default_key_value_store_id,
             ),
+            connections=settings,
         )
         if receipt:
             with suppress(Exception):
@@ -834,22 +1050,41 @@ async def execute(
 
 
 async def _process(
-    client: ApifyClientAsync, ports: Ports, raw: dict, progress: _Progress, cfg: Configuration
-) -> tuple[dict, Generation | None]:
-    from . import intake, notifications
+    client: ApifyClientAsync,
+    ports: Ports,
+    raw: dict,
+    progress: _Progress,
+    cfg: Configuration,
+    settings: connections.Settings,
+    writer: Guard,
+) -> tuple[dict, Generation | None, Guard]:
+    from . import intake
     from .app import run
 
     progress.step = "validating input"
-    normalized = await intake.prepare(normalize_event(raw, ports.actor_id), ports)
+    normalized = await intake.prepare(
+        normalize_event(raw, ports.actor_id), ports, connections=settings
+    )
     spec = parse_spec(normalized)
-    if spec.raw.get("webhook"):
-        notifications.validate_webhook(spec.raw)
+    if ports.meter and not ports.demo:
+        ports.meter.tighten(spec.raw.get("maxChargeUsd"))
+        if ports.meter.limit is not None:
+            ports.ceiling = format(ports.meter.limit, "f")
     persistent = spec.action != "preview" and ("history" in spec.raw or spec.action != "compare")
     if persistent:
         _check(os.getenv("LEAD_AUDIT_PRIVATE_STATE") == "1", "Restricted state pilot is disabled.")
     progress.step = "reading selected sources"
-    versions = await _resources(client, spec, ports)
+    versions = await _resources(client, spec, ports, callback=raw.get("payload"))
     generation = await _state(client, ports, spec, cfg, progress) if persistent else None
+
+    async def guard() -> None:
+        await writer()
+        if generation:
+            await generation.guard()
+        await asyncio.gather(*(version.verify() for version in versions))
+
+    if ports.meter:
+        ports.meter.guard = guard
     # The local engine and final read-only version checks precede publication.
     # A confirmed rejection here leaves the previous generation unchanged.
     try:
@@ -860,27 +1095,78 @@ async def _process(
             await version.verify()
     except ValueError as exc:
         # A specialized error (e.g. an ambiguous ledger receipt) stays held.
-        if generation and type(exc) is ValueError:
+        if generation and type(exc) is ValueError and not (ports.meter and ports.meter.outstanding):
             await generation.discard_local()
         raise
-    result["simulated"] = True
-    return result, generation
+    result["simulated"] = ports.meter is None
+    return result, generation, guard
+
+
+def _bind_client(actor: Any) -> ApifyClientAsync:
+    """SDK 4.3 caches a separate client for charging at context entry."""
+    client = actor.new_client(max_retries=0)
+    # Pinned SDK exposes no setter. Refuse a changed or already cached transport.
+    actor._apify_client = client
+    _check(
+        actor.apify_client is client and actor._charging_manager_implementation._client is client
+    )
+    return client
+
+
+def _verify_manager(
+    manager: Any, cfg: Any, expected: dict[str, int], event: str | None = None, count: int = 0
+) -> None:
+    """An SDK over-limit charge may include one extra event. Never let it truncate."""
+    from .billing import check_prices
+
+    info = manager.get_pricing_info()
+    model = getattr(cfg.actor_pricing_info, "pricing_model", "FREE")
+    _check(
+        not getattr(cfg, "test_pay_per_event", False) and (info.pricing_model or "FREE") == model
+    )
+    if model != "PAY_PER_EVENT":
+        _check(event is None and model == "FREE")
+        return
+    check_prices(info.per_event_prices, synthetic=False)
+    _check(all(manager.get_charged_event_count(name) == n for name, n in expected.items()))
+    if event is not None:
+        available = manager.calculate_max_event_charge_count_within_limit(event)
+        _check(
+            available is None or available >= count, "Insufficient budget for the remaining events"
+        )
+
+
+def _guarded_charge(actor: Any) -> Charge:
+    manager = actor.get_charging_manager()
+    expected = {"source-row": 0, "new-lead": 0}
+    _verify_manager(manager, actor.configuration, expected)
+
+    async def send(event_name: str, *, count: int, idempotency_key: str) -> Any:
+        _verify_manager(manager, actor.configuration, expected, event_name, count)
+        response = await actor.charge(event_name, count=count, idempotency_key=idempotency_key)
+        expected[event_name] += count
+        _verify_manager(manager, actor.configuration, expected)
+        return response
+
+    return send
 
 
 async def main() -> None:
     """Apify entry point. SDK retries must be off for append-only writes."""
     from apify import Actor
 
+    client = _bind_client(Actor)
     async with Actor:
         progress = _Progress()
         try:
             with tempfile.TemporaryDirectory(prefix="lead-audit-") as folder:
                 result = await execute(
-                    Actor.new_client(max_retries=0),
+                    client,
                     Actor.configuration,
                     await Actor.get_input(),
                     Path(folder),
                     progress=progress,
+                    charge=_guarded_charge(Actor),
                 )
             message = _banner(result)
             if progress.overview_warning:

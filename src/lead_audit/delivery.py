@@ -17,10 +17,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .contracts import Row, Snapshot, Spec, processing_options
+
+if TYPE_CHECKING:
+    from .meter import Meter
 
 
 def encoded(value: object) -> bytes:
@@ -72,6 +75,7 @@ class Ports:
 
     temporary_inputs: list[Path] = field(default_factory=list)
     demo: bool = False
+    meter: Meter | None = None
 
     def cleanup_inputs(self) -> None:
         for key, path in list(self.resources.items()):
@@ -277,6 +281,8 @@ async def _scan(db, snapshots, spec, ledger, owner, ports, journal, staged, diag
             ports.event("after_scan")
     if offset != expected or ledger.counts()["source-row"] != (0 if staged else expected):
         raise ValueError("Input counts and receipts did not reconcile.")
+    if ports.meter and not staged and not ports.demo:
+        await ports.meter.scanned(offset, fingerprint(spec, snapshots))
 
 
 async def _write(db, spec, ledger, owner, ports, journal, diag, expected, partial, replacement):
@@ -537,6 +543,8 @@ async def compare(
                 paid = ledger.counts()
                 fees = charges(paid["source-row"], paid["new-lead"])
                 combined = charges(cfg.get("_stagedRows", 0) if staged else paid["source-row"], n)
+                if ports.demo:
+                    fees = combined = charges()
                 evidence = cfg.get("savings") or {}
                 net = (
                     billing.savings(
@@ -559,7 +567,7 @@ async def compare(
                     "window": cfg.get("group", {}).get("window"),
                     "charges": fees,
                     "combinedCharges": combined,
-                    "simulated": True,
+                    "simulated": ports.meter is None,
                     "stages": cfg.get("_stageManifest", []),
                     "netSavingsEstimateUsd": format(net, "f") if net is not None else None,
                     "manifest": files,
