@@ -1,6 +1,22 @@
 [project]
 name = "lead-audit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Merge and deduplicate datasets and measure exclusive lead supplier coverage"
 requires-python = ">=3.12,<3.13"
 dependencies = ["apify==4.3.0", "apify-client>=2,<4"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "mypy>=1.14", "ruff>=0.11", "jsonschema>=4.23"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
+
+[tool.ruff]
+line-length = 100

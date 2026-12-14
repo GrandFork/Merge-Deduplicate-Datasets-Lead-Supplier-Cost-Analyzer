@@ -31,8 +31,14 @@
         },
         "files": {
             "type": "string",
-            "title": "Audit and lost coverage files",
+            "title": "Audit, CRM matches, lost coverage and webhook receipts",
             "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
+        },
+        "workbook": {
+            "type": "string",
+            "title": "Excel report",
+            "description": "Available for completed comparisons with Excel reporting enabled.",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/REPORT.xlsx"
         }
     }
 }

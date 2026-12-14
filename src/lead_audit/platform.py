@@ -225,6 +225,8 @@ async def _resources(client: ApifyClientAsync, spec: Spec, ports: Ports) -> list
     versions = []
     for index, ref in enumerate(refs + spec.exclusions):
         id = ref["id"]
+        if id in ports.resources and ports.resources[id] in ports.temporary_inputs:
+            continue
         storage, separator, key = id.partition("/")
         if separator:
             path = ports.root / f"{index}.csv"
@@ -624,18 +626,21 @@ async def _publish(
         progress.step = "checking the delivery files"
         files = result["manifest"]
         verify_manifest(ports.output, files)
-        progress.step = "saving the CSV reports"
+        progress.step = "saving the reports"
         for item in files:
             if item["name"] == "dataset.jsonl":
                 continue
-            _check(item["name"].endswith(".csv") and item["bytes"] < LIMIT)
+            workbook = item["name"] == "REPORT.xlsx"
+            _check((workbook or item["name"].endswith(".csv")) and item["bytes"] < LIMIT)
             if generation:
                 await generation.guard()
             await _binary(
                 store,
                 item["name"],
                 (ports.output / item["name"]).read_bytes(),
-                "text/csv; charset=utf-8",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                if workbook
+                else "text/csv; charset=utf-8",
             )
         await publish_rows(
             dataset,
@@ -692,6 +697,8 @@ def _totals(result: dict) -> list[dict[str, str]]:
         ):
             if counts[field]:
                 values[label] = str(counts[field])
+        if counts.get("filtered"):
+            values["Filtered out"] = str(counts["filtered"])
         if result.get("combinedSpendUsd") is not None:
             values["Supplier spend"] = f"${Decimal(result['combinedSpendUsd']):,.2f}"
         if result.get("combinedCostPerLeadUsd") is not None:
@@ -796,6 +803,25 @@ async def execute(
                         },
                     )
         raise
+    finally:
+        ports.cleanup_inputs()
+
+    # Record the receipt separately. Never revise the authoritative summary
+    # or retry delivery because the external notification failed.
+    if raw.get("webhook") and result["status"] == "COMPLETE" and not ports.demo:
+        from .notifications import notify
+
+        receipt = await notify(
+            raw,
+            dict(
+                result,
+                datasetId=cfg.default_dataset_id,
+                keyValueStoreId=cfg.default_key_value_store_id,
+            ),
+        )
+        if receipt:
+            with suppress(Exception):
+                await _put(store, "WEBHOOK", receipt)
 
     # A display issue must never invalidate a verified delivery or trigger a repost.
     progress.overview_warning = ""
@@ -810,11 +836,14 @@ async def execute(
 async def _process(
     client: ApifyClientAsync, ports: Ports, raw: dict, progress: _Progress, cfg: Configuration
 ) -> tuple[dict, Generation | None]:
+    from . import intake, notifications
     from .app import run
 
     progress.step = "validating input"
-    normalized = normalize_event(raw, ports.actor_id)
+    normalized = await intake.prepare(normalize_event(raw, ports.actor_id), ports)
     spec = parse_spec(normalized)
+    if spec.raw.get("webhook"):
+        notifications.validate_webhook(spec.raw)
     persistent = spec.action != "preview" and ("history" in spec.raw or spec.action != "compare")
     if persistent:
         _check(os.getenv("LEAD_AUDIT_PRIVATE_STATE") == "1", "Restricted state pilot is disabled.")

@@ -20,7 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
-from .contracts import Row, Snapshot, Spec
+from .contracts import Row, Snapshot, Spec, processing_options
 
 
 def encoded(value: object) -> bytes:
@@ -69,6 +69,17 @@ class Ports:
     @property
     def output(self) -> Path:
         return self.root / "runs" / safe_id(self.run_id)
+
+    temporary_inputs: list[Path] = field(default_factory=list)
+    demo: bool = False
+
+    def cleanup_inputs(self) -> None:
+        for key, path in list(self.resources.items()):
+            if path in self.temporary_inputs:
+                del self.resources[key]
+        for path in self.temporary_inputs:
+            path.unlink(missing_ok=True)
+        self.temporary_inputs.clear()
 
     def event(self, event: str) -> None:
         if self.hook is not None:
@@ -119,8 +130,23 @@ def output_batches(rows: Iterable[dict]) -> Iterator[tuple[int, bytes]]:
 def fingerprint(spec: Spec, snapshots: list[Snapshot]) -> str:
     # Operational settings (cap, initialize) may change on a retry. Content cannot.
     settings = {
-        k: v for k, v in spec.raw.items() if k not in {"maxChargeUsd", "history", "finishedAt"}
+        k: v
+        for k, v in spec.raw.items()
+        if k
+        not in {
+            "maxChargeUsd",
+            "history",
+            "finishedAt",
+            "webhook",
+            "excelReport",
+            "matchBy",
+            "smartMatching",
+            "filters",
+            "filterMode",
+            "preserveCustomFields",
+        }
     }
+    settings.update(processing_options(spec.raw))
     settings["history"] = {
         k: v for k, v in spec.raw.get("history", {}).items() if k != "initialize"
     }
@@ -457,6 +483,7 @@ async def compare(
                     "digest": fingerprint_id,
                     "runId": ports.run_id,
                     "staged": staged,
+                    "demo": ports.demo,
                     "random": secrets.token_hex(32) if not scope else "",
                 }
                 write_json(meta, info)
@@ -473,7 +500,7 @@ async def compare(
             checkpoint(ports.root, diag, estimate)
             with (
                 TemporaryDirectory(dir=ports.root) as td,
-                index.Index(Path(td) / "index.sqlite", spec.entity, secret) as db,
+                index.Index(Path(td) / "index.sqlite", spec.entity, secret, config=cfg) as db,
             ):
                 view = await state.load_history(owner) if owner else None
                 try:
@@ -507,7 +534,6 @@ async def compare(
                     files.append(_file(output / "MISSING.csv", counts.delivered - n))
                 else:
                     files.extend(reports.export(report, db, output))
-                verify_manifest(output, files)
                 paid = ledger.counts()
                 fees = charges(paid["source-row"], paid["new-lead"])
                 combined = charges(cfg.get("_stagedRows", 0) if staged else paid["source-row"], n)
@@ -539,6 +565,15 @@ async def compare(
                     "manifest": files,
                     "diagnostics": diag,
                 }
+                if ports.demo:
+                    result["action"] = "demo"
+                    result["demo"] = True
+                if not _partial and cfg.get("excelReport", True):
+                    from .workbook import write_workbook
+
+                    workbook = write_workbook(output, result, files)
+                    files.append(_file(workbook, n))
+                verify_manifest(output, files)
                 write_json(journal / "prepared.json", result)
                 ports.event("before_commit")
                 if owner:
@@ -591,6 +626,7 @@ async def recover(
     if not path.is_file():
         raise ValueError("No unresolved operation in this account.")
     info = read_json(path)
+    ports.demo = info.get("demo", False)
     cfg = info["settings"]
     if approved_cap is not None:
         cfg["maxChargeUsd"] = approved_cap

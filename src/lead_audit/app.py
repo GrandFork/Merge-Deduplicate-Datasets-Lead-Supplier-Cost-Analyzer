@@ -1,5 +1,6 @@
 """Dispatch trusted resource handles and untrusted Actor input through the same engine."""
 
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -8,7 +9,9 @@ from .delivery import Ports, charges, compare, sweep_journals, write_json
 
 
 async def run(raw: dict, ports: Ports, *, normalized: bool = False) -> dict:
-    from . import billing, sources, state
+    """The hosted adapter prepares inputs and notifies after remote verification."""
+    from . import notifications
+    from .intake import prepare
     from .platform import normalize_event
 
     if ports.output.exists():
@@ -16,11 +19,31 @@ async def run(raw: dict, ports: Ports, *, normalized: bool = False) -> dict:
     ports.output.mkdir(parents=True, exist_ok=False, mode=0o700)
     summary_file = ports.output / "SUMMARY.json"
     write_json(summary_file, {"status": "INCOMPLETE", "delivered": 0, "charges": charges()})
-    if not normalized:
-        raw = normalize_event(raw, ports.actor_id)
-    if any(key.startswith("_") for key in raw):
+    if normalized:
+        return await _run(raw, ports, summary_file)
+    ports.demo = False
+    try:
+        prepared = await prepare(normalize_event(raw, ports.actor_id), ports)
+        if prepared.get("webhook"):
+            notifications.validate_webhook(prepared)
+        result = await _run(prepared, ports, summary_file)
+    finally:
+        ports.cleanup_inputs()
+    if prepared.get("webhook") and result["status"] == "COMPLETE" and not ports.demo:
+        receipt = await notifications.notify(prepared, result)
+        if receipt:
+            with suppress(OSError):
+                write_json(ports.output / "WEBHOOK.json", receipt)
+    return result
+
+
+async def _run(raw: dict, ports: Ports, summary_file: Path) -> dict:
+    from . import billing, sources, state
+
+    if any(isinstance(key, str) and key.startswith("_") for key in raw):
         raise ValueError("Internal stage settings cannot be supplied as user input.")
     spec = parse_spec(raw)
+    spec.raw.setdefault("preserveCustomFields", True)
     if "group" in raw and spec.action in ("stage", "finalize", "purge"):
         from .windows import validate_group
 

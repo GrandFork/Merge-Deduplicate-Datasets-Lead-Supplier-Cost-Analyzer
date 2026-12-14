@@ -201,15 +201,57 @@ def diagnostic(row: Row) -> bool:
     return "status" in row.values and row.values["status"].strip().casefold() != "found"
 
 
-def keys(row: Row, entity: str) -> tuple[str, ...]:
-    if diagnostic(row):
+def phone(value: str) -> str:
+    """Strip presentation punctuation only. Never guess a country code or an extension."""
+    value = value.strip()
+    if not re.fullmatch(r"\+?[0-9 ().-]{7,40}", value):
+        return ""
+    digits = re.sub(r"[^0-9]", "", value)
+    return digits if 7 <= len(digits) <= 15 and len(set(digits)) > 1 else ""
+
+
+def placeholder(value: str) -> bool:
+    return _fold(value).replace("/", "").replace(" ", "") in _PLACEHOLDERS
+
+
+def custom_id(value: str) -> str:
+    """Opaque IDs keep case, leading zeros and internal punctuation."""
+    value = value.strip()
+    if not 1 <= len(value) <= 512 or not value.isprintable():
+        return ""
+    if placeholder(value):
+        return ""
+    return value if any(c.isalnum() for c in value) else ""
+
+
+DEFAULT_KEYS = ("email", "linkedin")
+_CONTACT = {"email": email, "linkedin": linkedin, "phone": phone, "customId": custom_id}
+
+
+def match_fields(entity: str, config: dict | None = None) -> tuple[str, ...]:
+    if entity == "contact":
+        fields = tuple((config or {}).get("matchBy", DEFAULT_KEYS))
+        if not fields or len(fields) != len(set(fields)) or any(k not in _CONTACT for k in fields):
+            raise ValueError("Choose distinct contact keys in matchBy.")
+        return fields
+    if entity == "company":
+        return ("domain",)
+    if entity == "location":
+        return ("placeId",)
+    raise ValueError("Unsupported comparison entity")
+
+
+def keys(row: Row, entity: str, config: dict | None = None) -> tuple[str, ...]:
+    if diagnostic(row) or row.values.get("_filtered"):
         return ()
     fields = row.values
     if entity == "contact":
-        address = email(fields.get("email", ""))
-        profile = linkedin(fields["linkedin"]) if fields.get("linkedin") else ""
-        return (("email:" + address,) if address else ()) + (
-            ("linkedin:" + profile,) if profile else ()
+        return tuple(
+            f"{kind}:{normalized}"
+            for kind in match_fields(entity, config)
+            if fields.get(kind)
+            and (normalized := _CONTACT[kind](fields[kind]))
+            and (kind != "phone" or normalized != phone(fields.get("companyPhone", "")))
         )
     if entity == "company":
         host = domain(fields.get("domain", ""))

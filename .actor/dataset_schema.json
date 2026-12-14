@@ -6,7 +6,7 @@
             "title": "Clean leads",
             "transformation": {
                 "fields": [
-                    "leadId", "entity", "name", "company", "email", "linkedin", "domain",
+                    "leadId", "entity", "name", "company", "email", "linkedin", "phone", "customId", "domain",
                     "placeId", "supplierIds", "exclusiveTo", "batchId"
                 ]
             },

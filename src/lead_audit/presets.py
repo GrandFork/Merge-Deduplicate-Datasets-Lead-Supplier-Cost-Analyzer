@@ -10,6 +10,7 @@ _ALIASES = {
     "linkedin": ("linkedin", "linkedinurl", "linkedinprofile", "linkedinprofileurl"),
     "name": ("name", "fullname", "contactname"),
     "phone": ("phone", "phonenumber", "mobilephone", "directphone"),
+    "customId": ("customid", "externalid", "crmid"),
     "domain": (
         "domain",
         "companydomain",
@@ -44,7 +45,13 @@ def _normalized(name: str) -> str:
     return re.sub(r"[\s_-]+", "", name.casefold())
 
 
-def detect(headers: list[str], overrides: dict[str, str], preset: str | None) -> dict[str, str]:
+def detect(
+    headers: list[str],
+    overrides: dict[str, str],
+    preset: str | None,
+    *,
+    infer_custom_id: bool = True,
+) -> dict[str, str]:
     """Return canonical field -> original column. Never infer an email preference."""
     if preset is not None and preset not in PRESETS:
         raise ValueError("Unsupported preset. Use generic mapping or a listed preset.")
@@ -71,7 +78,7 @@ def detect(headers: list[str], overrides: dict[str, str], preset: str | None) ->
             used.add(columns[alias])
 
     for field, aliases in _ALIASES.items():
-        if field in mapping:
+        if field in mapping or (field == "customId" and not infer_custom_id):
             continue
         candidates = [columns[a] for a in aliases if a in columns and columns[a] not in used]
         if len(candidates) > 1:

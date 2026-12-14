@@ -1,0 +1,231 @@
+"""Convert direct input to temporary, private resources before snapshotting."""
+
+import asyncio
+import csv
+import io
+import json
+import os
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from . import sheets
+from .contracts import (
+    INTAKE_FIELDS,
+    _check,
+    _identifier,
+    _objects,
+    parse_spec,
+    validate_field_names,
+)
+from .delivery import Ports
+from .presets import _normalized
+from .sources import _unique, require_space
+
+_PASTE_LIMIT = 4_000_000
+_DEMO_DEFAULTS = {
+    "action": "demo",
+    "entity": "contact",
+    "confirmEntity": False,
+    "excelReport": True,
+    "preserveCustomFields": True,
+    "webhook": False,
+    "smartMatching": "off",
+    "filterMode": "all",
+}
+
+
+def _demo(raw: dict) -> dict:
+    if any(
+        name not in _DEMO_DEFAULTS
+        or type(_DEMO_DEFAULTS[name]) is not type(value)
+        or _DEMO_DEFAULTS[name] != value
+        for name, value in raw.items()
+    ):
+        raise ValueError("Run the demo on its own with the default options.")
+    north = """name,email,customId,phone,domain,title,segment
+Bea Lake,bea@example.test,C101,+12025550101,lake.test,Buyer,West
+Bea Lake,BEA@example.test,C101,,lake.test,Buyer,West
+Milo Hall,milo@example.test,C102,,hall.test,Founder,East
+Kim Rosa,kim@example.test,C103,,rosa.test,Director,South
+Ada Lovelace,ada@example.test,,,example.test,Executive Director,West
+,unfinished@example.test,,,other.test,Manager,East
+"""
+    south = """name,email,linkedin,customId,domain,title,tier
+Milo Hall,milo@example.test,milo-hall,C102,hall.test,CEO,Gold
+Kim Rosa,kim@example.test,kim-rosa,C103,rosa.test,Director,Silver
+Nia Shah,nia@example.test,nia-shah,C104,shah.test,Engineer,Gold
+Ada Lovelce,,ada-lovelace,,example.test,Executive Director,Gold
+Service Desk,support@example.test,,,other.test,Support,Silver
+"""
+    return {
+        "action": "compare",
+        "matchBy": ["customId", "email", "linkedin", "phone"],
+        "smartMatching": "review",
+        "filters": [{"field": "name", "op": "notEmpty"}],
+        "preserveCustomFields": True,
+        "excelReport": True,
+        "suppliers": [
+            {
+                "id": key,
+                "label": label,
+                "spendUsd": cost,
+                "scope": "Sample contacts",
+                "period": "Demo month",
+                "sources": [{"csvText": data}],
+            }
+            for key, label, cost, data in [
+                ("A", "North", "12", north),
+                ("B", "South", "9", south),
+            ]
+        ],
+        "exclusions": [{"csvText": "email,linkedin\nkim@example.test,kim-rosa\n"}],
+    }
+
+
+def _table(text: str, delimiter: str) -> bytes:
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    try:
+        headers = next(reader, [])
+        names = {_normalized(h) for h in headers}
+        if not 1 <= len(headers) <= 4096 or "" in names or len(names) != len(headers):
+            raise ValueError("Provide distinct, nonempty column headers.")
+        writer.writerow(headers)
+        for row in reader:
+            if len(row) != len(headers):
+                raise ValueError("Each pasted row must have the same width as its header.")
+            writer.writerow(row)
+    except csv.Error:
+        raise ValueError("Check the quoting and row lengths in the table.") from None
+    return buffer.getvalue().encode()
+
+
+def _json_lines(text: str, allow_empty: bool) -> bytes:
+    try:
+        try:
+            records = json.loads(text, object_pairs_hook=_unique)
+        except json.JSONDecodeError:
+            records = [
+                json.loads(line, object_pairs_hook=_unique) for line in text.strip().split("\n")
+            ]
+        if isinstance(records, dict):
+            records = [records]
+        if not isinstance(records, list) or not records and not allow_empty:
+            raise ValueError
+        out = io.BytesIO()
+        for row in records:
+            if not isinstance(row, dict):
+                raise TypeError
+            data = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            out.write(data.encode() + b"\n")
+        return out.getvalue()
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError("Use a JSON object, an array of objects or one object per line.") from None
+
+
+def _text(value: object, limit: int) -> str:
+    if isinstance(value, str) and value.strip() and "\x00" not in value and len(value) <= limit:
+        try:
+            if len(value.encode()) <= limit:
+                return value.removeprefix("\ufeff")
+        except UnicodeError:
+            pass
+    raise ValueError(f"Provide nonempty UTF-8 text up to {limit:,} bytes.")
+
+
+def _source(ref: dict, kind: str) -> bytes | sheets.Sheet:
+    text = _text(ref.pop(kind), _PASTE_LIMIT)
+    if kind == "googleSheet":
+        return sheets.parse_sheet(text, ref.pop("sheetRange", ""))
+    if kind == "jsonText":
+        return _json_lines(text, ref.get("allowEmpty") is True)
+    return _table(text, "\t" if kind == "excelText" else ",")
+
+
+def _references(raw: dict, ports: Ports) -> dict[str, bytes | sheets.Sheet]:
+    """Use stable source names across retries and across independently staged suppliers."""
+    if quick := INTAKE_FIELDS.intersection(raw):
+        suppliers = _objects(raw.setdefault("suppliers", [{"id": "source"}]))
+        if "datasetId" in raw or len(suppliers) != 1 or "sources" in suppliers[0]:
+            raise ValueError("Use one quick source or assign each source inside its supplier.")
+        suppliers[0]["sources"] = [{name: raw.pop(name) for name in quick}]
+
+    assigned = [
+        (_identifier(supplier.get("id")), _objects(supplier.get("sources", [])))
+        for supplier in _objects(raw.get("suppliers", []))
+    ]
+    assigned.append(("", _objects(raw.get("exclusions", []))))
+    reserved = {key.partition("/")[0] for key in ports.resources}
+    if "datasetId" in raw:
+        reserved.add(_identifier(raw["datasetId"]))
+    for key in ("sourceDatasets", "sourceStores", "crmDatasets", "crmStores"):
+        picks = raw.get(key, [])
+        _check(isinstance(picks, list), "Select storage IDs in a list.")
+        reserved.update(_identifier(item) for item in picks)
+    for _, group in assigned:
+        for ref in group:
+            if isinstance(ref.get("id"), str):
+                reserved.add(ref["id"].partition("/")[0])
+
+    inputs: dict[str, bytes | sheets.Sheet] = {}
+    for supplier_id, group in assigned:
+        for number, ref in enumerate(group, 1):
+            if not INTAKE_FIELDS.intersection(ref):
+                continue
+            kinds = INTAKE_FIELDS.intersection(ref) - {"sheetRange"}
+            if "id" in ref or len(kinds) != 1 or ("sheetRange" in ref and "googleSheet" not in ref):
+                raise ValueError("Choose exactly one source. Use sheetRange with googleSheet only.")
+            (kind,) = kinds
+            data = _source(ref, kind)
+            role = "source" if supplier_id else "crm"
+            owner = sha256(supplier_id.encode()).hexdigest()[:16] if supplier_id else "crm"
+            storage = f"inline-{owner}-{kind}-{number}"
+            # Bind replay to the same tab and range without retaining a share link.
+            if isinstance(data, sheets.Sheet):
+                target = f"{data.id}/{data.gid}/{data.cells}"
+                storage += "-" + sha256(target.encode()).hexdigest()[:16]
+            if storage in reserved:
+                raise ValueError("A direct source conflicts with a selected resource ID.")
+            reserved.add(storage)
+            dataset = kind == "jsonText"
+            raw.setdefault(role + ("Datasets" if dataset else "Stores"), []).append(storage)
+            ref["id"] = storage if dataset else storage + "/rows.csv"
+            inputs[ref["id"]] = data
+    return inputs
+
+
+async def prepare(raw: dict, ports: Ports) -> dict:
+    """Check every binding before network access. The run owner removes temporary files."""
+    _check(isinstance(raw, dict), "Expected an input object.")
+    validate_field_names(raw)
+    demo = raw.get("action") == "demo"
+    settings = _demo(raw) if demo else deepcopy(raw)
+    inputs = _references(settings, ports)
+    if not inputs:
+        return settings
+
+    spec = parse_spec(settings)
+    scheduled = any(
+        os.getenv(name, "").upper() in {"SCHEDULE", "SCHEDULER"}
+        for name in ("APIFY_META_ORIGIN", "APIFY_ACTOR_RUN_ORIGIN")
+    )
+    for ref in spec.exclusions:
+        if ref["id"] in inputs and ("maxAgeHours" in ref or scheduled and not demo):
+            raise ValueError("Select a timestamped CRM resource for freshness checks.")
+    ports.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for key, data in inputs.items():
+        if isinstance(data, sheets.Sheet):
+            text = await asyncio.to_thread(sheets.download, data)
+            data = _table(_text(text, sheets.MAX_BYTES), ",")
+        require_space(ports.root, len(data))
+        suffix = ".csv" if "/" in key else ".jsonl"
+        with NamedTemporaryFile(dir=ports.root, suffix=suffix, delete=False) as stream:
+            path = Path(stream.name)
+            ports.temporary_inputs.append(path)
+            stream.write(data)
+        ports.resources[key] = path
+    ports.demo = demo
+    return settings

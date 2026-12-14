@@ -1,17 +1,31 @@
 {
     "schemaVersion": 1,
     "title": "Compare suppliers or clean a source",
-    "description": "Start with Preview to check mappings. Use read-only storage selections. Scheduled and history workflows require a private test configuration. All fee figures are simulated. Field names are case-sensitive. For previous deliveries, use history.",
+    "description": "Run the synthetic demo, preview field coverage or compare lead lists. Choose a single quick source or assign sources under Suppliers. All fees are simulated. Pasted data is part of your Actor input. Keep inputs and results private.",
     "type": "object",
     "additionalProperties": false,
     "properties": {
         "action": {
             "title": "Action",
-            "description": "Preview checks field coverage. Compare delivers immediately. Stage saves a single supplier for a grouped comparison. Finalize closes a group. Purge runs retention cleanup.",
+            "description": "Demo uses two synthetic suppliers and a CRM list. Preview checks mappings. Compare delivers new leads. Stage and Finalize work with daily groups. Purge runs retention cleanup.",
             "type": "string",
             "editor": "select",
-            "enum": ["preview", "compare", "stage", "finalize", "purge"],
-            "enumTitles": ["Preview field mappings", "Compare suppliers or clean one source", "Stage one supplier", "Finalize a group", "Purge expired records"],
+            "enum": [
+                "demo",
+                "preview",
+                "compare",
+                "stage",
+                "finalize",
+                "purge"
+            ],
+            "enumTitles": [
+                "Try a built-in comparison",
+                "Preview field mappings",
+                "Compare suppliers or clean one source",
+                "Stage one supplier",
+                "Finalize a group",
+                "Purge expired records"
+            ],
             "default": "compare",
             "prefill": "preview"
         },
@@ -20,9 +34,49 @@
             "description": "Use one type for the whole comparison.",
             "type": "string",
             "editor": "select",
-            "enum": ["contact", "company", "location"],
-            "enumTitles": ["Contacts", "Companies", "Individual locations"],
+            "enum": [
+                "contact",
+                "company",
+                "location"
+            ],
+            "enumTitles": [
+                "Contacts",
+                "Companies",
+                "Individual locations"
+            ],
             "default": "contact"
+        },
+        "csvText": {
+            "title": "Paste CSV",
+            "description": "Include the header row. Use one quick source at a time. Put additional lists in Suppliers.",
+            "type": "string",
+            "editor": "textarea",
+            "sectionCaption": "Quick input",
+            "sectionDescription": "Choose one quick source, or leave these fields blank to use the storage pickers and supplier list below."
+        },
+        "jsonText": {
+            "title": "Paste JSON",
+            "description": "Paste an array of objects, one object or one object per line. Use strings for IDs with leading zeroes.",
+            "type": "string",
+            "editor": "textarea"
+        },
+        "excelText": {
+            "title": "Paste Excel cells",
+            "description": "Copy a rectangular range including the column headings. Paste the tab-separated cells here.",
+            "type": "string",
+            "editor": "textarea"
+        },
+        "googleSheet": {
+            "title": "Google Sheets URL or ID",
+            "description": "Use a sheet link with its gid or a spreadsheet ID. Private sheets need a configured read-only token and approved ID.",
+            "type": "string",
+            "editor": "textfield"
+        },
+        "sheetRange": {
+            "title": "Optional sheet range",
+            "description": "Choose an A1 range including the header on the selected tab, such as A1:G2000.",
+            "type": "string",
+            "editor": "textfield"
         },
         "datasetId": {
             "title": "Single source or upstream dataset",
@@ -30,7 +84,11 @@
             "type": "string",
             "editor": "resourcePicker",
             "resourceType": "dataset",
-            "resourcePermissions": ["READ"]
+            "resourcePermissions": [
+                "READ"
+            ],
+            "sectionCaption": "Datasets and suppliers",
+            "sectionDescription": "Choose existing Apify data or group multiple pasted and linked sources by supplier."
         },
         "sourceDatasets": {
             "title": "Supplier datasets",
@@ -38,7 +96,9 @@
             "type": "array",
             "editor": "resourcePicker",
             "resourceType": "dataset",
-            "resourcePermissions": ["READ"]
+            "resourcePermissions": [
+                "READ"
+            ]
         },
         "sourceStores": {
             "title": "Supplier CSV stores",
@@ -46,11 +106,13 @@
             "type": "array",
             "editor": "resourcePicker",
             "resourceType": "keyValueStore",
-            "resourcePermissions": ["READ"]
+            "resourcePermissions": [
+                "READ"
+            ]
         },
         "suppliers": {
             "title": "Suppliers",
-            "description": "Enter up to 20 objects. Each needs a stable id and may include label, spendUsd as decimal text, period, scope and sources. Each source needs id and may include mapping and preset.",
+            "description": "Up to 20 suppliers. Give each an id, optional label, spendUsd as decimal text, period and scope. Each source takes an id, csvText, excelText, jsonText or googleSheet, with optional mapping and preset.",
             "type": "array",
             "editor": "json",
             "maxItems": 20,
@@ -58,41 +120,147 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "id": {"type": "string", "title": "Supplier ID", "description": "Stable identifier for this supplier."},
-                    "label": {"type": "string", "title": "Supplier name", "description": "Name to show in reports."},
-                    "entity": {"type": "string", "title": "Identity type", "description": "Use the same contact, company or location type throughout the comparison."},
-                    "spendUsd": {"type": "string", "title": "Spend in USD", "description": "Enter the supplier cost as decimal text."},
-                    "period": {"type": "string", "title": "Period", "description": "Period covered by this cost."},
-                    "scope": {"type": "string", "title": "Cost scope", "description": "What this supplier cost includes."},
+                    "id": {
+                        "type": "string",
+                        "title": "Supplier ID",
+                        "description": "Stable identifier for this supplier."
+                    },
+                    "label": {
+                        "type": "string",
+                        "title": "Supplier name",
+                        "description": "Name to show in reports."
+                    },
+                    "entity": {
+                        "type": "string",
+                        "title": "Identity type",
+                        "description": "Use the same contact, company or location type throughout the comparison."
+                    },
+                    "spendUsd": {
+                        "type": "string",
+                        "title": "Spend in USD",
+                        "description": "Enter the supplier cost as decimal text."
+                    },
+                    "period": {
+                        "type": "string",
+                        "title": "Period",
+                        "description": "Period covered by this cost."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "title": "Cost scope",
+                        "description": "What this supplier cost includes."
+                    },
                     "sources": {
                         "type": "array",
                         "title": "Sources",
-                        "description": "Datasets and CSV records for this supplier.",
+                        "description": "Choose an existing Apify ID, a pasted list or a Google Sheet.",
                         "items": {
                             "type": "object",
                             "additionalProperties": false,
                             "properties": {
-                                "id": {"type": "string", "title": "Source ID", "description": "A selected dataset ID or a storeId/KEY reference."},
-                                "entity": {"type": "string", "title": "Identity type", "description": "Use the same contact, company or location type throughout the comparison."},
+                                "id": {
+                                    "type": "string",
+                                    "title": "Source ID",
+                                    "description": "A selected dataset ID or a storeId/KEY reference."
+                                },
+                                "entity": {
+                                    "type": "string",
+                                    "title": "Identity type",
+                                    "description": "Use the same contact, company or location type throughout the comparison."
+                                },
                                 "mapping": {
                                     "type": "object",
                                     "title": "Column mapping",
                                     "description": "Map a supported target field to the exact source column or dotted path.",
                                     "additionalProperties": false,
                                     "properties": {
-                                        "email": {"type": "string", "title": "Email", "description": "Column containing the email address."},
-                                        "linkedin": {"type": "string", "title": "LinkedIn", "description": "Column containing the profile URL."},
-                                        "name": {"type": "string", "title": "Name", "description": "Column containing the contact name."},
-                                        "phone": {"type": "string", "title": "Phone", "description": "Column containing the contact phone number."},
-                                        "domain": {"type": "string", "title": "Domain", "description": "Column containing the company domain."},
-                                        "company": {"type": "string", "title": "Company", "description": "Column containing the company name."},
-                                        "placeId": {"type": "string", "title": "Place ID", "description": "Column containing the location identifier."},
-                                        "title": {"type": "string", "title": "Job title", "description": "Column containing the job title."},
-                                        "companyPhone": {"type": "string", "title": "Company phone", "description": "Column containing the company phone number."},
-                                        "status": {"type": "string", "title": "Status", "description": "Column containing the source record status."}
+                                        "email": {
+                                            "type": "string",
+                                            "title": "Email",
+                                            "description": "Column containing the email address."
+                                        },
+                                        "linkedin": {
+                                            "type": "string",
+                                            "title": "LinkedIn",
+                                            "description": "Column containing the profile URL."
+                                        },
+                                        "name": {
+                                            "type": "string",
+                                            "title": "Name",
+                                            "description": "Column containing the contact name."
+                                        },
+                                        "phone": {
+                                            "type": "string",
+                                            "title": "Phone",
+                                            "description": "Column containing the contact phone number."
+                                        },
+                                        "domain": {
+                                            "type": "string",
+                                            "title": "Domain",
+                                            "description": "Column containing the company domain."
+                                        },
+                                        "company": {
+                                            "type": "string",
+                                            "title": "Company",
+                                            "description": "Column containing the company name."
+                                        },
+                                        "placeId": {
+                                            "type": "string",
+                                            "title": "Place ID",
+                                            "description": "Column containing the location identifier."
+                                        },
+                                        "title": {
+                                            "type": "string",
+                                            "title": "Job title",
+                                            "description": "Column containing the job title."
+                                        },
+                                        "companyPhone": {
+                                            "type": "string",
+                                            "title": "Company phone",
+                                            "description": "Column containing the company phone number."
+                                        },
+                                        "status": {
+                                            "type": "string",
+                                            "title": "Status",
+                                            "description": "Column containing the source record status."
+                                        },
+                                        "customId": {
+                                            "type": "string",
+                                            "title": "Custom ID",
+                                            "description": "Stable unique contact identifier shared by all participating lists."
+                                        }
                                     }
                                 },
-                                "preset": {"type": "string", "title": "Mapping preset", "description": "Choose generic, code-crafter, compass or harvestapi."}
+                                "preset": {
+                                    "type": "string",
+                                    "title": "Mapping preset",
+                                    "description": "Choose generic, code-crafter, compass or harvestapi."
+                                },
+                                "csvText": {
+                                    "type": "string",
+                                    "title": "Paste CSV",
+                                    "description": "Include the header row. Use one quick source at a time. Put additional lists in Suppliers."
+                                },
+                                "jsonText": {
+                                    "type": "string",
+                                    "title": "Paste JSON",
+                                    "description": "Paste an array of objects, one object or one object per line. Use strings for IDs with leading zeroes."
+                                },
+                                "excelText": {
+                                    "type": "string",
+                                    "title": "Paste Excel cells",
+                                    "description": "Copy a rectangular range including the column headings. Paste the tab-separated cells here."
+                                },
+                                "googleSheet": {
+                                    "type": "string",
+                                    "title": "Google Sheets URL or ID",
+                                    "description": "Use a sheet link with its gid or a spreadsheet ID. Private sheets need a configured read-only token and approved ID."
+                                },
+                                "sheetRange": {
+                                    "type": "string",
+                                    "title": "Optional sheet range",
+                                    "description": "Choose an A1 range including the header on the selected tab, such as A1:G2000."
+                                }
                             }
                         }
                     }
@@ -105,7 +273,9 @@
             "type": "array",
             "editor": "resourcePicker",
             "resourceType": "dataset",
-            "resourcePermissions": ["READ"]
+            "resourcePermissions": [
+                "READ"
+            ]
         },
         "crmStores": {
             "title": "Required exclusion CSV stores",
@@ -113,42 +283,271 @@
             "type": "array",
             "editor": "resourcePicker",
             "resourceType": "keyValueStore",
-            "resourcePermissions": ["READ"]
+            "resourcePermissions": [
+                "READ"
+            ]
         },
         "exclusions": {
             "title": "Exclusions",
-            "description": "Give each required list an id, type and optional mapping. Scheduled runs default to maxAgeHours of 48. Set allowEmpty only for a known empty list.",
+            "description": "Each required exclusion list takes a source and optional type or mapping. Use timestamped storage exports for scheduled and history runs. Pasted and linked lists are available for one-off comparisons.",
             "type": "array",
             "editor": "json",
             "items": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "id": {"type": "string", "title": "Source ID", "description": "A selected dataset ID or a storeId/KEY reference."},
-                    "type": {"type": "string", "title": "Exclusion type", "description": "Choose company or the identity type of this comparison."},
+                    "id": {
+                        "type": "string",
+                        "title": "Source ID",
+                        "description": "A selected dataset ID or a storeId/KEY reference."
+                    },
+                    "type": {
+                        "type": "string",
+                        "title": "Exclusion type",
+                        "description": "Choose company or the identity type of this comparison."
+                    },
                     "mapping": {
                         "type": "object",
                         "title": "Column mapping",
                         "description": "Map a supported target field to the exact source column or dotted path.",
                         "additionalProperties": false,
                         "properties": {
-                            "email": {"type": "string", "title": "Email", "description": "Column containing the email address."},
-                            "linkedin": {"type": "string", "title": "LinkedIn", "description": "Column containing the profile URL."},
-                            "name": {"type": "string", "title": "Name", "description": "Column containing the contact name."},
-                            "phone": {"type": "string", "title": "Phone", "description": "Column containing the contact phone number."},
-                            "domain": {"type": "string", "title": "Domain", "description": "Column containing the company domain."},
-                            "company": {"type": "string", "title": "Company", "description": "Column containing the company name."},
-                            "placeId": {"type": "string", "title": "Place ID", "description": "Column containing the location identifier."},
-                            "title": {"type": "string", "title": "Job title", "description": "Column containing the job title."},
-                            "companyPhone": {"type": "string", "title": "Company phone", "description": "Column containing the company phone number."},
-                            "status": {"type": "string", "title": "Status", "description": "Column containing the source record status."}
+                            "email": {
+                                "type": "string",
+                                "title": "Email",
+                                "description": "Column containing the email address."
+                            },
+                            "linkedin": {
+                                "type": "string",
+                                "title": "LinkedIn",
+                                "description": "Column containing the profile URL."
+                            },
+                            "name": {
+                                "type": "string",
+                                "title": "Name",
+                                "description": "Column containing the contact name."
+                            },
+                            "phone": {
+                                "type": "string",
+                                "title": "Phone",
+                                "description": "Column containing the contact phone number."
+                            },
+                            "domain": {
+                                "type": "string",
+                                "title": "Domain",
+                                "description": "Column containing the company domain."
+                            },
+                            "company": {
+                                "type": "string",
+                                "title": "Company",
+                                "description": "Column containing the company name."
+                            },
+                            "placeId": {
+                                "type": "string",
+                                "title": "Place ID",
+                                "description": "Column containing the location identifier."
+                            },
+                            "title": {
+                                "type": "string",
+                                "title": "Job title",
+                                "description": "Column containing the job title."
+                            },
+                            "companyPhone": {
+                                "type": "string",
+                                "title": "Company phone",
+                                "description": "Column containing the company phone number."
+                            },
+                            "status": {
+                                "type": "string",
+                                "title": "Status",
+                                "description": "Column containing the source record status."
+                            },
+                            "customId": {
+                                "type": "string",
+                                "title": "Custom ID",
+                                "description": "Stable unique contact identifier shared by all participating lists."
+                            }
                         }
                     },
-                    "preset": {"type": "string", "title": "Mapping preset", "description": "Choose generic, code-crafter, compass or harvestapi."},
-                    "maxAgeHours": {"type": "integer", "title": "Maximum age", "description": "Maximum age of the exclusion list in hours."},
-                    "allowEmpty": {"type": "boolean", "title": "Allow an empty list", "description": "Enable only for a known empty list."}
+                    "preset": {
+                        "type": "string",
+                        "title": "Mapping preset",
+                        "description": "Choose generic, code-crafter, compass or harvestapi."
+                    },
+                    "maxAgeHours": {
+                        "type": "integer",
+                        "title": "Maximum age",
+                        "description": "Maximum age of the exclusion list in hours."
+                    },
+                    "allowEmpty": {
+                        "type": "boolean",
+                        "title": "Allow an empty list",
+                        "description": "Enable only for a known empty list."
+                    },
+                    "csvText": {
+                        "type": "string",
+                        "title": "Paste CSV",
+                        "description": "Include the header row. Use one quick source at a time. Put additional lists in Suppliers."
+                    },
+                    "jsonText": {
+                        "type": "string",
+                        "title": "Paste JSON",
+                        "description": "Paste an array of objects, one object or one object per line. Use strings for IDs with leading zeroes."
+                    },
+                    "excelText": {
+                        "type": "string",
+                        "title": "Paste Excel cells",
+                        "description": "Copy a rectangular range including the column headings. Paste the tab-separated cells here."
+                    },
+                    "googleSheet": {
+                        "type": "string",
+                        "title": "Google Sheets URL or ID",
+                        "description": "Use a sheet link with its gid or a spreadsheet ID. Private sheets need a configured read-only token and approved ID."
+                    },
+                    "sheetRange": {
+                        "type": "string",
+                        "title": "Optional sheet range",
+                        "description": "Choose an A1 range including the header on the selected tab, such as A1:G2000."
+                    }
                 }
             }
+        },
+        "matchBy": {
+            "title": "Match keys in priority order",
+            "description": "Omit for email and LinkedIn. For contacts, list only the keys to enable in order, such as [\"customId\",\"email\",\"linkedin\",\"phone\"]. Use personal phone numbers and IDs shared across sources.",
+            "type": "array",
+            "editor": "json",
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+                "type": "string",
+                "enum": [
+                    "email",
+                    "linkedin",
+                    "phone",
+                    "customId"
+                ]
+            },
+            "sectionCaption": "Matching and filters",
+            "sectionDescription": "Exact matches are automatic. Conflicting identifiers are held for review. Filters only affect supplier rows."
+        },
+        "smartMatching": {
+            "title": "Smart contact matching",
+            "description": "Review flags likely duplicates. Auto also merges high-confidence pairs with corroborating evidence. Conflicts stay on hold.",
+            "type": "string",
+            "editor": "select",
+            "enum": [
+                "off",
+                "review",
+                "auto"
+            ],
+            "enumTitles": [
+                "Off · exact keys only",
+                "Flag uncertain matches for review",
+                "Also merge high-confidence matches"
+            ],
+            "default": "off"
+        },
+        "filters": {
+            "title": "Keep rows that meet these rules",
+            "description": "Use mapped fields or original columns. Example [{\"field\":\"country\",\"op\":\"in\",\"value\":[\"US\",\"CA\"]}]. Omit value for empty or notEmpty.",
+            "type": "array",
+            "editor": "json",
+            "maxItems": 50,
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "field",
+                    "op"
+                ],
+                "properties": {
+                    "field": {
+                        "type": "string",
+                        "title": "Field",
+                        "description": "Canonical name or source column, including dotted paths.",
+                        "minLength": 1,
+                        "maxLength": 256
+                    },
+                    "op": {
+                        "type": "string",
+                        "title": "Condition",
+                        "description": "Choose a comparison.",
+                        "enum": [
+                            "eq",
+                            "neq",
+                            "contains",
+                            "notContains",
+                            "startsWith",
+                            "endsWith",
+                            "gt",
+                            "gte",
+                            "lt",
+                            "lte",
+                            "in",
+                            "notIn",
+                            "empty",
+                            "notEmpty"
+                        ]
+                    },
+                    "value": {
+                        "title": "Comparison value",
+                        "description": "A scalar or a list of values for in and notIn.",
+                        "type": [
+                            "string",
+                            "number",
+                            "boolean",
+                            "array"
+                        ],
+                        "items": {
+                            "type": [
+                                "string",
+                                "number",
+                                "boolean"
+                            ]
+                        },
+                        "minItems": 1,
+                        "maxItems": 100
+                    }
+                }
+            }
+        },
+        "filterMode": {
+            "title": "Apply rules",
+            "description": "Keep a row if all or any of the conditions pass.",
+            "type": "string",
+            "editor": "select",
+            "enum": [
+                "all",
+                "any"
+            ],
+            "enumTitles": [
+                "All rules",
+                "Any rule"
+            ],
+            "default": "all"
+        },
+        "preserveCustomFields": {
+            "title": "Preserve original custom fields",
+            "description": "Keep unmapped values with their supplier and source row in customFields on clean leads.",
+            "type": "boolean",
+            "editor": "checkbox",
+            "default": true
+        },
+        "excelReport": {
+            "title": "Create an Excel report",
+            "description": "Save REPORT.xlsx with supplier economics, overlap and bounded samples. Full records remain available separately.",
+            "type": "boolean",
+            "editor": "checkbox",
+            "default": true
+        },
+        "webhook": {
+            "title": "Send a results webhook",
+            "description": "Send a summary after verified delivery to the configured HTTPS endpoint. Requires LEAD_AUDIT_WEBHOOK_URL. No contact rows are sent.",
+            "type": "boolean",
+            "editor": "checkbox",
+            "default": false
         },
         "history": {
             "title": "Previous deliveries",
@@ -157,10 +556,24 @@
             "editor": "json",
             "additionalProperties": false,
             "properties": {
-                "scope": {"type": "string", "title": "History scope", "description": "Reuse this name for future batches belonging to the same client."},
-                "initialize": {"type": "boolean", "title": "Initialize history", "description": "Enable only on the first manual run for a new scope."},
-                "retentionDays": {"type": "integer", "title": "Retention period", "description": "Number of days to keep delivery history, from 1 to 180."}
-            }
+                "scope": {
+                    "type": "string",
+                    "title": "History scope",
+                    "description": "Reuse this name for future batches belonging to the same client."
+                },
+                "initialize": {
+                    "type": "boolean",
+                    "title": "Initialize history",
+                    "description": "Enable only on the first manual run for a new scope."
+                },
+                "retentionDays": {
+                    "type": "integer",
+                    "title": "Retention period",
+                    "description": "Number of days to keep delivery history, from 1 to 180."
+                }
+            },
+            "sectionCaption": "History and scheduling",
+            "sectionDescription": "Use a private history scope to suppress previous deliveries or stage daily supplier groups."
         },
         "batchId": {
             "title": "Manual batch ID",
@@ -175,26 +588,60 @@
             "editor": "json",
             "additionalProperties": false,
             "properties": {
-                "id": {"type": "string", "title": "Group ID", "description": "Stable identifier for this supplier group."},
+                "id": {
+                    "type": "string",
+                    "title": "Group ID",
+                    "description": "Stable identifier for this supplier group."
+                },
                 "expected": {
                     "type": "array",
                     "title": "Expected suppliers",
                     "description": "Supplier IDs required for each daily window.",
-                    "items": {"type": "string"}
+                    "items": {
+                        "type": "string"
+                    }
                 },
-                "firstWindow": {"type": "string", "title": "First window", "description": "First UTC date in YYYY-MM-DD format."},
-                "window": {"type": "string", "title": "Window", "description": "UTC date for a manual backfill or resolution."},
+                "firstWindow": {
+                    "type": "string",
+                    "title": "First window",
+                    "description": "First UTC date in YYYY-MM-DD format."
+                },
+                "window": {
+                    "type": "string",
+                    "title": "Window",
+                    "description": "UTC date for a manual backfill or resolution."
+                },
                 "resolution": {
                     "type": "object",
                     "title": "Manual resolution",
                     "description": "Resolve a conflict for a specific group and UTC date.",
                     "additionalProperties": false,
                     "properties": {
-                        "action": {"type": "string", "title": "Action", "description": "Use select to choose a delivery or skip to close a day."},
-                        "groupId": {"type": "string", "title": "Group ID", "description": "Confirm the exact group to resolve."},
-                        "window": {"type": "string", "title": "Window", "description": "Confirm the unresolved UTC date."},
-                        "supplierId": {"type": "string", "title": "Supplier ID", "description": "Supplier to resolve when selecting a delivery."},
-                        "deliveryId": {"type": "string", "title": "Delivery ID", "description": "Delivery to use for the selected supplier."}
+                        "action": {
+                            "type": "string",
+                            "title": "Action",
+                            "description": "Use select to choose a delivery or skip to close a day."
+                        },
+                        "groupId": {
+                            "type": "string",
+                            "title": "Group ID",
+                            "description": "Confirm the exact group to resolve."
+                        },
+                        "window": {
+                            "type": "string",
+                            "title": "Window",
+                            "description": "Confirm the unresolved UTC date."
+                        },
+                        "supplierId": {
+                            "type": "string",
+                            "title": "Supplier ID",
+                            "description": "Supplier to resolve when selecting a delivery."
+                        },
+                        "deliveryId": {
+                            "type": "string",
+                            "title": "Delivery ID",
+                            "description": "Delivery to use for the selected supplier."
+                        }
                     }
                 }
             }
@@ -212,8 +659,16 @@
             "editor": "json",
             "additionalProperties": false,
             "properties": {
-                "avoidableActions": {"type": "integer", "title": "Avoidable actions", "description": "Number of downstream actions that can be avoided."},
-                "pricePerThousandUsd": {"type": "string", "title": "Cost per thousand", "description": "USD per thousand downstream actions as decimal text."}
+                "avoidableActions": {
+                    "type": "integer",
+                    "title": "Avoidable actions",
+                    "description": "Number of downstream actions that can be avoided."
+                },
+                "pricePerThousandUsd": {
+                    "type": "string",
+                    "title": "Cost per thousand",
+                    "description": "USD per thousand downstream actions as decimal text."
+                }
             }
         },
         "confirmEntity": {

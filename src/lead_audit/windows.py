@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import state
-from .contracts import Snapshot, Spec
+from .contracts import Snapshot, Spec, processing_options
 from .delivery import Ports, charges, write_json
 from .index import Index
 from .sources import require_space
@@ -152,6 +152,11 @@ def _store(spec: Spec, ports: Ports, group: dict) -> Iterator[tuple[sqlite3.Conn
                 db.execute("PRAGMA secure_delete=ON")
             if spec.action != "purge":
                 config = {k: v for k, v in group.items() if k not in {"window", "resolution"}}
+                # Source rules affect the stored snapshot. A later finalize must
+                # not silently consume rows prepared with different settings.
+                features = processing_options(spec.raw)
+                if features:
+                    config["processing"] = features
                 fingerprint = _digest([RULES, scope.retention_days, config])
                 with db:
                     db.execute("INSERT OR IGNORE INTO config VALUES (1,?)", (fingerprint,))
@@ -579,7 +584,9 @@ async def finalize(spec: Spec, ports: Ports, *, compare: Callable | None = None)
                 if spec.exclusions:
                     # A malformed required list must be correctable before freezing.
                     check_path = Path(folder) / "preflight.sqlite"
-                    with Index(check_path, spec.entity, secrets.token_bytes(32)) as index:
+                    with Index(
+                        check_path, spec.entity, secrets.token_bytes(32), config=settings.raw
+                    ) as index:
                         await delivery.validate_crm(index, snapshots, settings)
                     check_path.unlink()
                 with db:

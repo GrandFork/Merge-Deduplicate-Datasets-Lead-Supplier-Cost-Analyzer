@@ -3,17 +3,17 @@
 import sqlite3
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from heapq import merge
 from itertools import groupby
 from operator import itemgetter
 from typing import Protocol
 
 from .contracts import Row, Spec
-from .identity import keys
-from .index import Index, guard_disk
+from .identity import keys, match_fields
+from .index import Index, group_aliases, guard_disk
 from .state import Delta, Hit, fingerprint
 
-_TYPES = {"email": 1, "linkedin": 2, "domain": 4, "placeId": 8}
-_REQUIRED = {"contact": ("email", "linkedin"), "company": ("domain",), "location": ("placeId",)}
+_TYPES = {"email": 1, "linkedin": 2, "domain": 4, "placeId": 8, "phone": 16, "customId": 32}
 _OUTCOMES = (
     "delivered",
     "crm",
@@ -41,12 +41,13 @@ class Counts:
 
 
 def _tables(db: Index) -> None:
-    db.conn.execute("""CREATE TABLE IF NOT EXISTS blocks (
-        key TEXT PRIMARY KEY, peer TEXT CHECK(peer <> '')
+    db.conn.execute("""CREATE TABLE IF NOT EXISTS crm_rows (
+        source TEXT, number INTEGER, k1 TEXT, k2 TEXT, k3 TEXT, k4 TEXT,
+        PRIMARY KEY(source, number)
     ) WITHOUT ROWID""")
     db.conn.execute("""CREATE TABLE IF NOT EXISTS coverage (
         source TEXT PRIMARY KEY, rows INTEGER, email INTEGER, linkedin INTEGER,
-        domain INTEGER, placeId INTEGER
+        domain INTEGER, placeId INTEGER, phone INTEGER, customId INTEGER
     ) WITHOUT ROWID""")
 
 
@@ -55,6 +56,7 @@ def load_exclusions(db: Index, crm: Iterable[Row], spec: Spec) -> None:
     if db.invalid_crm or db.classified:
         raise ValueError("Cannot update the CRM index")
     _tables(db)
+    db.crm_ready = False
     lists = {item["id"]: item["type"] for item in spec.exclusions}
     totals: dict[str, dict[str, int]] = {}
     try:
@@ -62,32 +64,31 @@ def load_exclusions(db: Index, crm: Iterable[Row], spec: Spec) -> None:
             if i % 2000 == 0:
                 guard_disk(db.path.parent)
             kind = lists[row.source_id]
-            strong = keys(row, kind)
+            strong = keys(row, kind, db.config)
             # A good key cannot hide a second malformed suppression key.
             if (
                 kind not in {db.entity, "company"}
                 or not strong
                 or row.supplier_id
-                or len(strong) != sum(bool(row.values.get(k, "").strip()) for k in _REQUIRED[kind])
+                or row.number < 1
+                or len(strong)
+                != sum(bool(row.values.get(k, "").strip()) for k in match_fields(kind, db.config))
             ):
                 raise ValueError("Invalid suppression row")
             counts = totals.setdefault(row.source_id, dict.fromkeys(("rows", *_TYPES), 0))
             counts["rows"] += 1
-            for j, key in enumerate(strong):
+            for key in strong:
                 counts[key.partition(":")[0]] += 1
-                peer = strong[1 - j] if len(strong) == 2 else None
-                # A key associated with two different peers violates the CHECK.
-                db.conn.execute(
-                    """INSERT INTO blocks VALUES(?,?) ON CONFLICT(key) DO UPDATE
-                    SET peer=CASE WHEN blocks.peer<>excluded.peer THEN ''
-                                  ELSE COALESCE(blocks.peer,excluded.peer) END""",
-                    (key, peer),
-                )
+            db.conn.execute(
+                "INSERT INTO crm_rows VALUES(?,?,?,?,?,?)",
+                (row.source_id, row.number, *strong, *([None] * (4 - len(strong)))),
+            )
         db.conn.executemany(
-            """INSERT INTO coverage VALUES(?,?,?,?,?,?)
+            """INSERT INTO coverage VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(source) DO UPDATE SET rows=rows+excluded.rows,email=email+excluded.email,
             linkedin=linkedin+excluded.linkedin,domain=domain+excluded.domain,
-            placeId=placeId+excluded.placeId""",
+            placeId=placeId+excluded.placeId,phone=phone+excluded.phone,
+            customId=customId+excluded.customId""",
             ((src, *t.values()) for src, t in totals.items()),
         )
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
@@ -107,16 +108,61 @@ def validate_exclusions(db: Index, spec: Spec) -> dict[str, dict[str, int]]:
         if item["type"] not in {db.entity, "company"}:
             raise ValueError("CRM list is incompatible with the comparison entity")
         record = db.conn.execute(
-            "SELECT rows,email,linkedin,domain,placeId FROM coverage WHERE source=?", (item["id"],)
+            "SELECT rows,email,linkedin,domain,placeId,phone,customId FROM coverage WHERE source=?",
+            (item["id"],),
         ).fetchone()
         if not record and not item.get("allowEmpty"):
             raise ValueError(
                 "Required CRM list is empty. Check the source or allow a known empty list."
             )
         result[item["id"]] = dict(
-            zip(("rows", *_TYPES, "held"), (*(record or (0,) * 5), 0), strict=True)
+            zip(("rows", *_TYPES, "held"), (*(record or (0,) * (1 + len(_TYPES))), 0), strict=True)
         )
+    if not db.crm_ready and any(item["rows"] for item in result.values()):
+        # A multi-page chain can join two incompatible contacts without a
+        # single direct contradiction. Check the entire graph before delivery.
+        db.conn.execute("DROP TABLE IF EXISTS blocks")
+        group_aliases(db.conn, len(db.fields), crm=True)
+        if db.conn.execute("""SELECT 1 FROM blocks GROUP BY gid
+                              HAVING COUNT(*) > COUNT(DISTINCT kind) LIMIT 1""").fetchone():
+            db.invalid_crm = True
+            raise ValueError("Required CRM input is ambiguous. Check its identity mappings.")
+        db.crm_ready = True
     return result
+
+
+def crm_matches(db: Index) -> Iterator[tuple[str, str, int, str, int, str]]:
+    """Emit only direct, reproducible evidence. Never project the matched value."""
+    if not db.classified:
+        raise ValueError("Classify before reporting CRM matches")
+    if not db.crm_ready:
+        return
+    sql = db.conn.execute
+    sql("""CREATE TEMP TABLE IF NOT EXISTS crm_refs (
+        key TEXT, source TEXT, number INTEGER, PRIMARY KEY(key,source,number)
+    ) WITHOUT ROWID""")
+    for i in range(1, len(db.fields) + 1):
+        sql(f"""INSERT OR IGNORE INTO crm_refs
+                SELECT k{i},source,number FROM crm_rows WHERE k{i} IS NOT NULL""")
+    # Iterate the two indexed sides separately. One repeated key can generate
+    # millions of matches, so never sort or materialize the joined output.
+    sql("""CREATE INDEX IF NOT EXISTS crm_sources ON records(supplier,source,number)
+           WHERE disposition='crm'""")
+    suppliers = sql("""SELECT supplier,source,number,k1,k2,k3,k4,company
+        FROM records INDEXED BY crm_sources WHERE disposition='crm'
+        ORDER BY supplier,source,number""")
+    for supplier, source, number, *identifiers in suppliers:
+        refs = [
+            sql(
+                """SELECT source,number,?,? FROM crm_refs
+                   WHERE key=? ORDER BY source,number""",
+                (priority, key.partition(":")[0], key),
+            )
+            for priority, key in enumerate(dict.fromkeys(identifiers))
+            if key
+        ]
+        for crm_source, crm_number, _, kind in merge(*refs):
+            yield supplier, source, number, crm_source, crm_number, kind
 
 
 def _suppress(db: Index, coverage: dict[str, dict[str, int]]) -> None:
@@ -133,8 +179,9 @@ def _suppress(db: Index, coverage: dict[str, dict[str, int]]) -> None:
     # A list is checkable if the component shares at least one key type with it.
     sql("""CREATE TEMP TABLE checks(gid INTEGER PRIMARY KEY,mask INTEGER)""")
     sql("""INSERT INTO checks
-        SELECT gid,SUM(CASE WHEN key LIKE 'email:%' THEN 1 WHEN key LIKE 'linkedin:%' THEN 2
-                            WHEN key LIKE 'domain:%' THEN 4 ELSE 8 END)
+        SELECT gid,SUM(CASE kind WHEN 'email' THEN 1 WHEN 'linkedin' THEN 2
+                            WHEN 'domain' THEN 4 WHEN 'placeId' THEN 8
+                            WHEN 'phone' THEN 16 WHEN 'customId' THEN 32 END)
         FROM aliases JOIN clusters USING(gid)
         WHERE NOT conflict AND disposition IS NULL GROUP BY gid""")
     if db.entity != "company" and any(item["domain"] for item in coverage.values()):
@@ -179,16 +226,18 @@ def _historical_conflicts(db: Index, prior: HistoryView) -> None:
 
 def _history(db: Index, prior: HistoryView) -> None:
     sql = db.conn.execute
-    # Conflict components are already held. Every candidate below has at most two aliases.
+    # Conflict components are already held. Every candidate has at most one alias per key type.
     aliases = sql("""SELECT a.gid,a.key FROM aliases a INDEXED BY alias_group
         JOIN clusters c USING(gid) WHERE c.disposition IS NULL ORDER BY a.gid""")
     for gid, group in groupby(aliases, itemgetter(0)):
         hits = {}
+        known = 0
         missing = []
         for _, key in group:
             fp = fingerprint(db.secret, db.entity, key)
             hit = prior.lookup(fp)
             if hit:
+                known += 1
                 hits[hit.lead_id] = (fp, hit.collision)
             else:
                 missing.append(fp)
@@ -196,14 +245,16 @@ def _history(db: Index, prior: HistoryView) -> None:
             continue
         owner = next(iter(hits))
         collision = (
-            len(hits) > 1 or hits[owner][1] or (bool(missing) and prior.alias_count(owner) > 1)
+            len(hits) > 1 or hits[owner][1] or (bool(missing) and prior.alias_count(owner) > known)
         )
         if collision:
             for lead, (fp, blocked) in hits.items():
                 if not blocked:
                     sql("INSERT INTO changes VALUES(?,?,'collision')", (fp, lead))
         elif missing:
-            sql("INSERT INTO changes VALUES(?,?,'learn')", (missing[0], owner))
+            db.conn.executemany(
+                "INSERT INTO changes VALUES(?,?,'learn')", ((fp, owner) for fp in missing)
+            )
         sql(
             "UPDATE clusters SET disposition='history',reason=? WHERE gid=?",
             ("HISTORY_COLLISION" if collision else "HISTORY_MATCH", gid),
@@ -247,6 +298,10 @@ def classify(db: Index, prior: HistoryView | None, spec: Spec) -> Counts:
     sql = db.conn.execute
     conflicts = sql("""UPDATE clusters SET disposition='review',reason='REVIEW_CONFLICT'
         WHERE conflict AND disposition IS NULL""").rowcount
+    if db.smart != "off":
+        sql("""UPDATE clusters SET disposition='review',reason='REVIEW_SMART'
+               WHERE disposition IS NULL AND gid IN (
+                 SELECT gid FROM records WHERE smart LIKE 'SMART_REVIEW_%')""")
     sql("CREATE TABLE changes(fp TEXT,lead_id TEXT,kind TEXT)")
     if prior is not None:
         if conflicts:
@@ -255,6 +310,11 @@ def classify(db: Index, prior: HistoryView | None, spec: Spec) -> Counts:
     _copies(db)
     sql("CREATE UNIQUE INDEX outputs ON clusters(lead_id) WHERE disposition='delivered'")
     counts = dict.fromkeys(_OUTCOMES, 0)
+    if (
+        spec.raw.get("filters")
+        or sql("SELECT 1 FROM records WHERE disposition='filtered' LIMIT 1").fetchone()
+    ):
+        counts["filtered"] = 0
     for status, n in sql("SELECT disposition,count(*) FROM records GROUP BY disposition"):
         if status not in counts:
             raise ValueError("Unclassified source records")

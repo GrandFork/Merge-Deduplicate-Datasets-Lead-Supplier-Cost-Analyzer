@@ -11,8 +11,9 @@ from itertools import combinations, groupby, pairwise
 from operator import itemgetter
 from pathlib import Path
 
+from . import smart
 from .contracts import Spec
-from .eligibility import Counts
+from .eligibility import Counts, crm_matches
 from .index import Index, guard_disk
 
 _MICRO = 1_000_000
@@ -159,13 +160,33 @@ def iter_leads(db: Index, spec: Spec) -> Iterator[dict]:
         ORDER BY c.lead_id,r.score DESC,r.supplier,r.digest,r.source,r.number""")
     for lead, group in groupby(ranked, itemgetter(0)):
         fields: dict[str, str] = {}
+        custom: dict[str, list[dict]] = {}
+        first_custom: dict[str, str] = {}
+        custom_size = 0
         origins = {}
         conflicts = set()
         suppliers = set()
         for _, supplier, source, number, body in group:
             suppliers.add(supplier)
             origin = {"supplierId": supplier, "sourceId": source, "row": number}
-            for key, value in json.loads(body).items():
+            values = json.loads(body)
+            original = values.pop("_custom", None)
+            if original and spec.raw.get("preserveCustomFields", True):
+                # Bound even a single identity repeated across millions of rows.
+                # Delivery checks the exact final size including mapped fields.
+                custom_size += len(original.encode()) + len(source.encode()) + 32
+                if custom_size >= 4_000_000:
+                    raise ValueError("A merged lead exceeds the single-record byte limit.")
+                extras = json.loads(original)
+                custom.setdefault(supplier, []).append(
+                    {"sourceId": source, "row": number, "fields": extras}
+                )
+                for key, raw in extras.items():
+                    # JSON equality distinguishes true, 1 and "1".
+                    encoded = json.dumps(raw, sort_keys=True, ensure_ascii=False)
+                    if first_custom.setdefault(key, encoded) != encoded:
+                        conflicts.add("customFields." + key)
+            for key, value in values.items():
                 if key not in fields:
                     fields[key] = value
                     origins[key] = origin
@@ -181,6 +202,7 @@ def iter_leads(db: Index, spec: Spec) -> Iterator[dict]:
             "exclusiveTo": ids[0] if len(ids) == 1 else None,
             "fieldSources": origins,
             "conflicts": sorted(conflicts),
+            **({"customFields": custom} if custom else {}),
         }
 
 
@@ -263,17 +285,36 @@ def export(report: Report, db: Index, folder: Path) -> list[dict]:
         )
     )
     audit = db.conn.execute("""SELECT r.supplier,r.source,r.number,r.disposition,r.reason,
-        CASE WHEN c.disposition='delivered' THEN c.lead_id END
+        CASE WHEN c.disposition='delivered' THEN c.lead_id END,r.smart
         FROM records r LEFT JOIN clusters c ON c.gid=r.gid ORDER BY r.source,r.number""")
     files.extend(
         _csv(
             folder,
             "AUDIT",
-            ("supplierId", "sourceId", "row", "disposition", "reason", "leadId"),
+            ("supplierId", "sourceId", "row", "disposition", "reason", "leadId", "smartEvidence"),
             audit,
             split=True,
         )
     )
+    files.extend(
+        _csv(
+            folder,
+            "CRM_MATCHES",
+            ("supplierId", "sourceId", "row", "crmSourceId", "crmRow", "matchedBy"),
+            crm_matches(db),
+            split=True,
+        )
+    )
+    if db.smart != "off":
+        files.extend(
+            _csv(
+                folder,
+                "SMART_MATCHES",
+                ("sourceId", "row", "candidateSourceId", "candidateRow", "evidence"),
+                smart.pairs(db.conn),
+                split=True,
+            )
+        )
     if len(report.suppliers) > 1:
         lost = db.conn.execute("""SELECT m.supplier,c.lead_id
             FROM clusters c JOIN members m USING(gid) WHERE c.disposition='delivered'

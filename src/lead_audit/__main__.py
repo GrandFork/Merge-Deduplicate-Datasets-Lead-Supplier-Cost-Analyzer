@@ -14,9 +14,7 @@ from .delivery import Ports, recover
 
 
 async def local() -> None:
-    parser = argparse.ArgumentParser(
-        description="Run a private offline comparison. Fees are simulated."
-    )
+    parser = argparse.ArgumentParser(description="Run a private comparison. Fees are simulated.")
     parser.add_argument("input", type=Path, nargs="?", help="Path to JSON input")
     parser.add_argument("--resource", action="append", default=[], metavar="ID=PATH")
     parser.add_argument("--root", type=Path, default=Path(".local"))
@@ -38,15 +36,26 @@ async def local() -> None:
     elif args.recover and not args.replace_output:
         ports.run_id = args.recover
     if args.recover:
-        if args.input:
-            parser.error("Recovery reuses the original settings. Omit the input file.")
-        result = await recover(
-            args.recover,
-            ports,
-            replace_output=args.replace_output,
-            close_partial=args.close_partial,
-            approved_cap=args.approved_cap,
-        )
+        from .intake import prepare
+
+        try:
+            if args.input:
+                if not (ports.journal(args.recover) / "operation.json").is_file():
+                    raise ValueError("No unresolved operation in this account.")
+                # The journal stays authoritative. Restore only temporary resource
+                # bindings. Recovery checks the original IDs, digests and settings.
+                await prepare(json.loads(args.input.read_text(encoding="utf-8-sig")), ports)
+                if not ports.temporary_inputs:
+                    parser.error("Only pasted or linked inputs need their original file.")
+            result = await recover(
+                args.recover,
+                ports,
+                replace_output=args.replace_output,
+                close_partial=args.close_partial,
+                approved_cap=args.approved_cap,
+            )
+        finally:
+            ports.cleanup_inputs()
     else:
         if not args.input or args.replace_output or args.close_partial or args.approved_cap:
             parser.error("Provide an input JSON file. Recovery flags require --recover.")

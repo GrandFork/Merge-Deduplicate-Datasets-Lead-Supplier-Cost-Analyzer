@@ -81,6 +81,7 @@ FIELDS = frozenset(
         "placeId",
         "title",
         "companyPhone",
+        "customId",
         "status",
     }
 )
@@ -88,9 +89,18 @@ PRESETS = ("generic", "code-crafter", "compass", "harvestapi")
 
 # Keep this contract aligned with the Console schema. It also protects local
 # callers and saved inputs that reach the Actor without schema validation.
-_OPTIONS = frozenset(
+INTAKE_FIELDS = frozenset({"csvText", "excelText", "jsonText", "googleSheet", "sheetRange"})
+CONTACT_KEYS = ("email", "linkedin", "phone", "customId")
+_OPTIONS = INTAKE_FIELDS | frozenset(
     {
         "action",
+        "matchBy",
+        "smartMatching",
+        "filters",
+        "filterMode",
+        "preserveCustomFields",
+        "excelReport",
+        "webhook",
         "entity",
         "confirmEntity",
         "datasetId",
@@ -113,13 +123,27 @@ _OPTIONS = frozenset(
 _CHILD_FIELDS = {
     "history": frozenset({"scope", "initialize", "retentionDays"}),
     "suppliers": frozenset({"id", "label", "entity", "spendUsd", "period", "scope", "sources"}),
-    "sources": frozenset({"id", "entity", "mapping", "preset"}),
-    "exclusions": frozenset({"id", "type", "mapping", "preset", "maxAgeHours", "allowEmpty"}),
+    "filters": frozenset({"field", "op", "value"}),
+    "sources": INTAKE_FIELDS | frozenset({"id", "entity", "mapping", "preset"}),
+    "exclusions": INTAKE_FIELDS
+    | frozenset({"id", "type", "mapping", "preset", "maxAgeHours", "allowEmpty"}),
     "mapping": FIELDS,
     "group": frozenset({"id", "expected", "firstWindow", "window", "resolution"}),
     "resolution": frozenset({"action", "groupId", "window", "supplierId", "deliveryId"}),
     "savings": frozenset({"avoidableActions", "pricePerThousandUsd"}),
 }
+
+
+def processing_options(raw: dict) -> dict:
+    """Treat explicit Console defaults like omitted options on retries and staged runs."""
+    defaults = {
+        "matchBy": ["email", "linkedin"],
+        "smartMatching": "off",
+        "filters": [],
+        "filterMode": "all",
+        "preserveCustomFields": True,
+    }
+    return {key: raw[key] for key, value in defaults.items() if key in raw and raw[key] != value}
 
 
 class UnknownInputField(ValueError):
@@ -207,6 +231,32 @@ def _money(value: object) -> None:
     )
 
 
+def _extended_options(spec: Spec) -> None:
+    raw = spec.raw
+    _check(not INTAKE_FIELDS.intersection(raw), "Prepare pasted and linked inputs first.")
+    for name in ("excelReport", "preserveCustomFields", "webhook"):
+        _check(isinstance(raw.get(name, False), bool), f"Use true or false for {name}.")
+    if raw.get("webhook"):
+        _check(spec.action in ("compare", "finalize"), "Send results after compare or finalize.")
+    mode = raw.get("smartMatching", "off")
+    _check(mode in ("off", "review", "auto"), "Choose off, review or auto for smartMatching.")
+    if "matchBy" in raw or mode != "off":
+        _check(spec.entity == "contact", "Use contact matching options with contacts only.")
+    if "matchBy" in raw:
+        order = raw["matchBy"]
+        _check(
+            isinstance(order, list)
+            and 1 <= len(order) <= len(CONTACT_KEYS)
+            and all(key in CONTACT_KEYS for key in order)
+            and len(set(order)) == len(order),
+            "Choose distinct contact keys in priority order from email, linkedin, phone and customId.",
+        )
+    if "filters" in raw or "filterMode" in raw:
+        from .rules import validate_rules
+
+        validate_rules(raw)
+
+
 def _validate_options(spec: Spec) -> None:
     raw = spec.raw
     _check(
@@ -218,6 +268,7 @@ def _validate_options(spec: Spec) -> None:
     _check(
         isinstance(raw.get("confirmEntity", False), bool), "Use true or false for confirmEntity."
     )
+    _extended_options(spec)
     for key in ("batchId", "upstreamRunId"):
         if key in raw:
             _identifier(raw[key])
@@ -266,6 +317,7 @@ def _bindings(spec: Spec, refs: list[dict], role: str, seen: set[str]) -> None:
         datasets.add(_identifier(raw["datasetId"], _STORAGE))
     used_stores: set[str] = set()
     for ref in refs:
+        _check(not INTAKE_FIELDS.intersection(ref), "Prepare pasted and linked inputs first.")
         value = ref.get("id")
         if not isinstance(value, str) or value in seen:
             raise ValueError("Provide a unique ID for each source.")

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .identity import DEFAULT_KEYS, match_fields
 from .index import guard_disk
 
 RULES = "v1"
@@ -74,6 +75,7 @@ class Scope:
     initialize: bool
     retention_days: int
     version: str = RULES
+    max_aliases: int = 2
 
     @classmethod
     def from_raw(cls, root: Path, raw: dict, account: str, now: datetime) -> Scope:
@@ -95,8 +97,20 @@ class Scope:
             workflow = ["group", group["id"]]
         # Do not key the path by rules. A rules change must trip the compatibility check.
         scope_id = hashlib.sha256(_encode([account, workflow, entity, name])).hexdigest()
+        fields = match_fields(entity, raw)
+        smart = raw.get("smartMatching", "off")
+        version = RULES
+        if entity == "contact" and (fields != DEFAULT_KEYS or smart != "off"):
+            version += ":" + hashlib.sha256(_encode([fields, smart])).hexdigest()
         return cls(
-            root / "history" / scope_id, name, entity, now, history.get("initialize") is True, days
+            root / "history" / scope_id,
+            name,
+            entity,
+            now,
+            history.get("initialize") is True,
+            days,
+            version,
+            len(fields),
         )
 
 
@@ -264,7 +278,7 @@ class HistoryView:
         self._indexed = False
 
     def alias_count(self, lead_id: str) -> int:
-        """Detect attempts to attach a second email or profile to a known contact."""
+        """Allow alias learning only when every existing fingerprint is accounted for."""
         if not self._indexed:
             self._db.execute("CREATE INDEX by_lead ON aliases(lead)")
             self._indexed = True
@@ -317,7 +331,7 @@ async def load_history(claim: Claim) -> HistoryView:
         return HistoryView(_index(claim.scope, manifest, claim.as_of))
 
 
-def _apply(db: sqlite3.Connection, delta: Iterable[Delta], until: int) -> None:
+def _apply(db: sqlite3.Connection, delta: Iterable[Delta], until: int, max_aliases: int) -> None:
     indexed = False
     for count, change in enumerate(delta):
         if count % 2000 == 0:
@@ -336,9 +350,9 @@ def _apply(db: sqlite3.Connection, delta: Iterable[Delta], until: int) -> None:
                 raise ValueError("Unknown historical collision")
         elif change.kind == "learn":
             old = db.execute(
-                "SELECT expiry,collision FROM aliases WHERE lead=? LIMIT 2", (lead,)
+                "SELECT expiry,collision FROM aliases WHERE lead=? LIMIT ?", (lead, max_aliases)
             ).fetchall()
-            if len(old) != 1 or old[0][1]:
+            if not old or len(old) >= max_aliases or any(collision for _, collision in old):
                 raise ValueError("Cannot add a conflicting historical alias")
             db.execute(
                 "INSERT INTO aliases VALUES(?,?,?,0)",
@@ -398,7 +412,7 @@ async def commit(claim: Claim, delta: Iterable[Delta], receipt: dict) -> int:
                 "until": now + 180 * DAY,
             }
         with closing(_index(scope, manifest, claim.as_of)) as db:
-            _apply(db, delta, now + scope.retention_days * DAY)
+            _apply(db, delta, now + scope.retention_days * DAY, scope.max_aliases)
             return _publish(scope, manifest, secret, db, now)
 
 

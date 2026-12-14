@@ -17,8 +17,9 @@ from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 
 from .contracts import Row, Snapshot, Spec
-from .identity import keys
+from .identity import keys, match_fields
 from .presets import detect
+from .rules import filter_reason
 
 _PAGE = 2_000
 _SAMPLE = 100
@@ -106,16 +107,17 @@ def _flatten(record: dict, prefix: str = "", depth: int = 0) -> Iterator[tuple[s
             yield from _flatten(value, path + ".", depth + 1)
 
 
-def _json_row(line: str, leaves: set[str], containers: set[str]) -> dict:
+def _json_row(line: str, leaves: set[str], containers: set[str]) -> tuple[dict, dict]:
+    """Return the lookup paths and the original object without reconstructing dotted keys."""
     if not line.strip():
-        return {}
+        return {}, {}
     try:
         item = json.loads(line, object_pairs_hook=_unique, parse_constant=_invalid_number)
         if not isinstance(item, dict):
             raise TypeError
         if not any(isinstance(v, dict) for v in item.values()):
             leaves.update(item)
-            return item
+            return item, item
         fields = {}
         for name, value in _flatten(item):
             if name in fields:
@@ -125,7 +127,7 @@ def _json_row(line: str, leaves: set[str], containers: set[str]) -> dict:
                 containers.add(name)
             else:
                 leaves.add(name)
-        return fields
+        return fields, item
     except (ValueError, TypeError, RecursionError):
         raise ValueError(_BAD_ROW) from None
 
@@ -133,8 +135,10 @@ def _json_row(line: str, leaves: set[str], containers: set[str]) -> dict:
 class _Scan:
     """One pass over a resource. Limit physical lines and multiline CSV records."""
 
-    def __init__(self, source: _Input):
+    def __init__(self, source: _Input, spec: Spec):
         self.source = source
+        self.identity = set(match_fields(source.ref.get("type", spec.entity), spec.raw))
+        self.containers: set[str] = set()
         self.digest = hashlib.sha256()
         self.count = 0
         self.headers: list[str] = []
@@ -152,7 +156,7 @@ class _Scan:
             yield data.decode("utf-8-sig" if first else "utf-8")
             first = False
 
-    def rows(self, limit: int | None = None) -> Iterator[dict]:
+    def rows(self, limit: int | None = None) -> Iterator[tuple[dict, dict]]:
         self.source.verify()
         try:
             with self.source.path.open("rb") as handle:
@@ -168,23 +172,23 @@ class _Scan:
                             raise ValueError("The CSV field count differs from the header.")
                         self.count += 1
                         self._bytes = 0
-                        yield dict(zip(self.headers, fields))
+                        record = dict(zip(self.headers, fields))
+                        yield record, record
                 else:
                     names: set[str] = set()
-                    containers: set[str] = set()
                     for line in itertools.islice(lines, limit):
-                        record = _json_row(line, names, containers)
-                        if len(names) + len(containers) > 4096:
+                        record, original = _json_row(line, names, self.containers)
+                        if len(names) + len(self.containers) > 4096:
                             raise ValueError("Reduce the number of distinct source columns.")
                         self.count += 1
                         self._bytes = 0
-                        yield record
+                        yield record, original
                     # A company object is a container for company.domain and company.name.
                     # A CRM identity column made entirely of objects must still be checked.
                     if not self.source.supplier:
-                        for name in containers - names:
+                        for name in self.containers - names:
                             candidate = detect([name], {}, self.source.ref.get("preset"))
-                            if candidate.keys() & {"email", "linkedin", "domain", "placeId"}:
+                            if candidate.keys() & self.identity:
                                 names.add(name)
                     self.headers = sorted(names)
         except (csv.Error, UnicodeError):
@@ -197,16 +201,23 @@ class _Scan:
             raise ValueError("A required exclusion list is empty. Verify it or set allowEmpty.")
         if not self.count and not self.headers:
             return {}
-        return detect(self.headers, ref.get("mapping", {}), ref.get("preset"))
+        # Suppliers often attach several unrelated IDs. Only interpret them
+        # as competing identity columns when that key is explicitly selected.
+        return detect(
+            self.headers,
+            ref.get("mapping", {}),
+            ref.get("preset"),
+            infer_custom_id="customId" in self.identity,
+        )
 
 
-def _mixed(entity: str, mapping: dict) -> bool:
-    person = bool(mapping.keys() & {"email", "linkedin"})
+def _mixed(spec: Spec, mapping: dict) -> bool:
+    person = bool(mapping.keys() & set(match_fields("contact", spec.raw)))
     branch = "placeId" in mapping
     company = "domain" in mapping
-    if entity == "contact":
+    if spec.entity == "contact":
         return branch or (company and not person)
-    if entity == "company":
+    if spec.entity == "company":
         return not company and (person or branch)
     return not branch and (person or company)
 
@@ -236,22 +247,55 @@ def _mapped(record: dict, mapping: dict[str, str]) -> dict[str, str]:
     return result
 
 
-async def _write(source: _Input, spec: Spec, folder: Path, created: list[Path]) -> Snapshot:
+def _custom_fields(original: dict, used: set[str], prefix: str = "") -> dict:
+    """Copy only unmapped paths. Preserve nulls, empty containers and literal dotted keys."""
+    custom = {}
+    for name, value in original.items():
+        path = prefix + name
+        if path in used:
+            continue
+        if isinstance(value, dict) and value:
+            value = _custom_fields(value, used, path + ".")
+            if not value:
+                continue
+        custom[name] = value
+    return custom
+
+
+async def _write(
+    source: _Input, spec: Spec, folder: Path, created: list[Path], unseen: set[str]
+) -> Snapshot:
     # Discover late-arriving JSON fields and fingerprint even unused columns.
-    first = _Scan(source)
+    first = _Scan(source, spec)
     for _ in first.rows():
         if first.count % _PAGE == 0:
             await asyncio.sleep(0)
     mapping = first.mapping()
-    if source.supplier and _mixed(spec.entity, mapping) and not spec.raw.get("confirmEntity"):
+    if source.supplier and _mixed(spec, mapping) and not spec.raw.get("confirmEntity"):
         raise ValueError("Check the selected entity and mappings, then set confirmEntity to true.")
-    second = _Scan(source)
+    if source.supplier:
+        unseen.difference_update(mapping, first.headers, first.containers)
+    used = set(mapping.values())
+    second = _Scan(source, spec)
     digest = hashlib.sha256()
     with NamedTemporaryFile(dir=folder, suffix=".jsonl", delete=False) as out:
         path = Path(out.name)
         created.append(path)
-        for record in second.rows():
+        for record, original in second.rows():
             values = _mapped(record, mapping)
+            if source.supplier:
+                if reason := filter_reason(spec.raw, record, mapping):
+                    values["_filtered"] = reason
+                elif spec.raw.get("preserveCustomFields"):
+                    custom = _custom_fields(original, used)
+                    if custom:
+                        values["_custom"] = json.dumps(
+                            custom,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        )
             data = (
                 json.dumps(
                     values, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -291,7 +335,10 @@ async def snapshot(
         inputs = _selected(spec, resources, now)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         require_space(folder)
-        result = [await _write(source, spec, folder, created) for source in inputs]
+        unseen = {rule["field"] for rule in spec.raw.get("filters", [])}
+        result = [await _write(source, spec, folder, created, unseen) for source in inputs]
+        if unseen and any(s.supplier_id and s.count for s in result):
+            raise ValueError("A filter field is absent from every supplier. Check its spelling.")
         for source in inputs:
             source.verify()
         success = True
@@ -348,25 +395,31 @@ async def preview(
     try:
         inputs = _selected(spec, resources, now)
         for source in inputs:
-            scan = _Scan(source)
+            scan = _Scan(source, spec)
             for _ in scan.rows(_SAMPLE):
                 pass
             mapping = scan.mapping()
             coverage = dict.fromkeys(mapping, 0)
-            missing = 0
+            missing = filtered = 0
             kind = source.ref.get("type", spec.entity) if not source.supplier else spec.entity
             # Re-read only these same local rows to keep even very wide samples bounded.
-            for number, record in enumerate(_Scan(source).rows(_SAMPLE), 1):
+            for number, (record, _) in enumerate(_Scan(source, spec).rows(_SAMPLE), 1):
                 values = _mapped(record, mapping)
                 for name, value in values.items():
                     coverage[name] += bool(value.strip())
-                if not keys(Row(source.source_id, number, values, source.supplier), kind):
+                if source.supplier and filter_reason(spec.raw, record, mapping):
+                    filtered += 1
+                if not keys(Row(source.source_id, number, values, source.supplier), kind, spec.raw):
                     missing += 1
             warnings = []
             if missing:
                 warnings.append("Some sampled rows lack a usable key.")
-            if source.supplier and _mixed(spec.entity, mapping):
+            if source.supplier and _mixed(spec, mapping):
                 warnings.append("Check entity and field mappings before confirming the comparison.")
+            if source.supplier and spec.raw.get("filters"):
+                required = {rule["field"] for rule in spec.raw["filters"]}
+                if required.difference(mapping, scan.headers, scan.containers):
+                    warnings.append("Some filter fields are absent from this source sample.")
             count = (counts or {}).get(source.source_id)
             if count is not None and min(count, _SAMPLE) != scan.count:
                 raise ValueError(_CHANGED)
@@ -387,6 +440,7 @@ async def preview(
                     "sampledRows": scan.count,
                     "coverage": coverage,
                     "missingKeyRows": missing,
+                    "filteredRows": filtered,
                     "warnings": warnings,
                 }
             )
