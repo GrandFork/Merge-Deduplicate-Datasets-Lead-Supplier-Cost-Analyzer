@@ -3,6 +3,7 @@
 import re
 from copy import deepcopy
 from dataclasses import dataclass
+from difflib import get_close_matches
 from pathlib import Path
 
 
@@ -84,6 +85,87 @@ FIELDS = frozenset(
     }
 )
 PRESETS = ("generic", "code-crafter", "compass", "harvestapi")
+
+# Keep this contract aligned with the Console schema. It also protects local
+# callers and saved inputs that reach the Actor without schema validation.
+_OPTIONS = frozenset(
+    {
+        "action",
+        "entity",
+        "confirmEntity",
+        "datasetId",
+        "sourceDatasets",
+        "sourceStores",
+        "suppliers",
+        "crmDatasets",
+        "crmStores",
+        "exclusions",
+        "history",
+        "batchId",
+        "group",
+        "maxChargeUsd",
+        "savings",
+        "confirmation",
+        "upstreamRunId",
+        "finishedAt",
+    }
+)
+_CHILD_FIELDS = {
+    "history": frozenset({"scope", "initialize", "retentionDays"}),
+    "suppliers": frozenset({"id", "label", "entity", "spendUsd", "period", "scope", "sources"}),
+    "sources": frozenset({"id", "entity", "mapping", "preset"}),
+    "exclusions": frozenset({"id", "type", "mapping", "preset", "maxAgeHours", "allowEmpty"}),
+    "mapping": FIELDS,
+    "group": frozenset({"id", "expected", "firstWindow", "window", "resolution"}),
+    "resolution": frozenset({"action", "groupId", "window", "supplierId", "deliveryId"}),
+    "savings": frozenset({"avoidableActions", "pricePerThousandUsd"}),
+}
+
+
+class UnknownInputField(ValueError):
+    """A bounded diagnostic safe for the run banner. Never include input values."""
+
+    def __init__(self, parent: str, key: str, allowed: frozenset[str], position: int):
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", key)
+            or re.search(
+                r"apify[_-]api|token|secret|password|api[_-]?key|^sk-|^gh[pousr]_",
+                key,
+                re.IGNORECASE,
+            )
+        ):
+            where = f'in "{parent}"' if parent else "at the top level"
+            super().__init__(f"Unknown input field #{position} {where}. Check its spelling.")
+            return
+        path = f"{parent}.{key}" if parent else key
+        names = {name.lower(): name for name in allowed}
+        matches = get_close_matches(key.lower(), names, n=1, cutoff=0.7)
+        hint = f'Did you mean "{names[matches[0]]}"?' if matches else "Remove or rename it."
+        super().__init__(f'Unknown input field "{path}". {hint}')
+
+
+def validate_field_names(raw: dict, *, integration: bool = False) -> None:
+    """Check original indexes before sorting, defaulting or interpreting a callback."""
+
+    def visit(obj: object, allowed: frozenset[str], parent: str) -> None:
+        if not isinstance(obj, dict):
+            return  # Existing type and value checks handle malformed containers.
+        for position, (key, value) in enumerate(obj.items(), 1):
+            if key not in allowed:
+                raise UnknownInputField(parent, key, allowed, position)
+            children = _CHILD_FIELDS.get(key)
+            if children is None:
+                continue
+            path = f"{parent}.{key}" if parent else key
+            if isinstance(value, list):
+                for index, item in enumerate(value):
+                    visit(item, children, f"{path}[{index}]")
+            else:
+                visit(value, children, path)
+
+    # Only the integration adapter may consume Apify's extensible event payload.
+    visit(raw, _OPTIONS | {"payload"} if integration else _OPTIONS, "")
 
 
 def _check(condition: object, reason: str) -> None:
@@ -218,6 +300,7 @@ def parse_spec(raw: dict) -> Spec:
     """Validate all references before opening any files. Canonicalize order for replay."""
     _check(isinstance(raw, dict), "Expected an input object.")
     _safe_input(raw)
+    validate_field_names(raw)
     raw = deepcopy(raw)
     spec = Spec(raw)
     _validate_options(spec)

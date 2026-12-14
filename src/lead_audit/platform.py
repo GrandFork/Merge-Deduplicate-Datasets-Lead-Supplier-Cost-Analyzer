@@ -21,7 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .contracts import Spec, parse_spec
+from .contracts import Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
 from .delivery import encoded as _json
@@ -42,13 +42,15 @@ Guard = Callable[[], Awaitable[None]]
 
 @dataclass
 class _Progress:
-    """Only static stage names and safe categories may reach the run banner."""
+    """Use static stages and safe diagnostics. Never log input values or raw errors."""
 
     step: str = "starting the Actor"
     summary_attempted: bool = False
     overview_warning: str = ""
 
     def failure(self, exc: Exception) -> str:
+        if isinstance(exc, UnknownInputField) and self.step == "validating input":
+            return f"{exc} No leads delivered."
         status = getattr(exc, "status_code", None)
         reason = type(exc).__name__
         if type(status) is int and 400 <= status <= 599:
@@ -88,6 +90,9 @@ def normalize_event(raw: dict, actor_id: str) -> dict:
     _check(isinstance(raw, dict), "Expected an Actor input object.")
     if "payload" not in raw:
         return raw
+    # A misspelled history setting must surface before the callback's other
+    # checks can misreport it as an uninitialized scope.
+    validate_field_names(raw, integration=True)
     error = "Use an upstream ACTOR.RUN.SUCCEEDED event with matching run and dataset IDs."
     payload = raw["payload"]
     _check(isinstance(payload, dict) and payload.get("eventType") == "ACTOR.RUN.SUCCEEDED", error)

@@ -1,8 +1,9 @@
 {
     "schemaVersion": 1,
     "title": "Compare suppliers or clean a source",
-    "description": "Start with Preview to check mappings. Use read-only storage selections. Scheduled and history workflows require a private test configuration. All fee figures are simulated.",
+    "description": "Start with Preview to check mappings. Use read-only storage selections. Scheduled and history workflows require a private test configuration. All fee figures are simulated. Field names are case-sensitive. For previous deliveries, use history.",
     "type": "object",
+    "additionalProperties": false,
     "properties": {
         "action": {
             "title": "Action",
@@ -52,7 +53,51 @@
             "description": "Enter up to 20 objects. Each needs a stable id and may include label, spendUsd as decimal text, period, scope and sources. Each source needs id and may include mapping and preset.",
             "type": "array",
             "editor": "json",
-            "maxItems": 20
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "id": {"type": "string", "title": "Supplier ID", "description": "Stable identifier for this supplier."},
+                    "label": {"type": "string", "title": "Supplier name", "description": "Name to show in reports."},
+                    "entity": {"type": "string", "title": "Identity type", "description": "Use the same contact, company or location type throughout the comparison."},
+                    "spendUsd": {"type": "string", "title": "Spend in USD", "description": "Enter the supplier cost as decimal text."},
+                    "period": {"type": "string", "title": "Period", "description": "Period covered by this cost."},
+                    "scope": {"type": "string", "title": "Cost scope", "description": "What this supplier cost includes."},
+                    "sources": {
+                        "type": "array",
+                        "title": "Sources",
+                        "description": "Datasets and CSV records for this supplier.",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "id": {"type": "string", "title": "Source ID", "description": "A selected dataset ID or a storeId/KEY reference."},
+                                "entity": {"type": "string", "title": "Identity type", "description": "Use the same contact, company or location type throughout the comparison."},
+                                "mapping": {
+                                    "type": "object",
+                                    "title": "Column mapping",
+                                    "description": "Map a supported target field to the exact source column or dotted path.",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "email": {"type": "string", "title": "Email", "description": "Column containing the email address."},
+                                        "linkedin": {"type": "string", "title": "LinkedIn", "description": "Column containing the profile URL."},
+                                        "name": {"type": "string", "title": "Name", "description": "Column containing the contact name."},
+                                        "phone": {"type": "string", "title": "Phone", "description": "Column containing the contact phone number."},
+                                        "domain": {"type": "string", "title": "Domain", "description": "Column containing the company domain."},
+                                        "company": {"type": "string", "title": "Company", "description": "Column containing the company name."},
+                                        "placeId": {"type": "string", "title": "Place ID", "description": "Column containing the location identifier."},
+                                        "title": {"type": "string", "title": "Job title", "description": "Column containing the job title."},
+                                        "companyPhone": {"type": "string", "title": "Company phone", "description": "Column containing the company phone number."},
+                                        "status": {"type": "string", "title": "Status", "description": "Column containing the source record status."}
+                                    }
+                                },
+                                "preset": {"type": "string", "title": "Mapping preset", "description": "Choose generic, code-crafter, compass or harvestapi."}
+                            }
+                        }
+                    }
+                }
+            }
         },
         "crmDatasets": {
             "title": "Required exclusion datasets",
@@ -74,13 +119,48 @@
             "title": "Exclusions",
             "description": "Give each required list an id, type and optional mapping. Scheduled runs default to maxAgeHours of 48. Set allowEmpty only for a known empty list.",
             "type": "array",
-            "editor": "json"
+            "editor": "json",
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "id": {"type": "string", "title": "Source ID", "description": "A selected dataset ID or a storeId/KEY reference."},
+                    "type": {"type": "string", "title": "Exclusion type", "description": "Choose company or the identity type of this comparison."},
+                    "mapping": {
+                        "type": "object",
+                        "title": "Column mapping",
+                        "description": "Map a supported target field to the exact source column or dotted path.",
+                        "additionalProperties": false,
+                        "properties": {
+                            "email": {"type": "string", "title": "Email", "description": "Column containing the email address."},
+                            "linkedin": {"type": "string", "title": "LinkedIn", "description": "Column containing the profile URL."},
+                            "name": {"type": "string", "title": "Name", "description": "Column containing the contact name."},
+                            "phone": {"type": "string", "title": "Phone", "description": "Column containing the contact phone number."},
+                            "domain": {"type": "string", "title": "Domain", "description": "Column containing the company domain."},
+                            "company": {"type": "string", "title": "Company", "description": "Column containing the company name."},
+                            "placeId": {"type": "string", "title": "Place ID", "description": "Column containing the location identifier."},
+                            "title": {"type": "string", "title": "Job title", "description": "Column containing the job title."},
+                            "companyPhone": {"type": "string", "title": "Company phone", "description": "Column containing the company phone number."},
+                            "status": {"type": "string", "title": "Status", "description": "Column containing the source record status."}
+                        }
+                    },
+                    "preset": {"type": "string", "title": "Mapping preset", "description": "Choose generic, code-crafter, compass or harvestapi."},
+                    "maxAgeHours": {"type": "integer", "title": "Maximum age", "description": "Maximum age of the exclusion list in hours."},
+                    "allowEmpty": {"type": "boolean", "title": "Allow an empty list", "description": "Enable only for a known empty list."}
+                }
+            }
         },
         "history": {
             "title": "Previous deliveries",
             "description": "Omit for a one-off comparison. Supply a scope and optional retentionDays up to 180. Use initialize only for the first manual run.",
             "type": "object",
-            "editor": "json"
+            "editor": "json",
+            "additionalProperties": false,
+            "properties": {
+                "scope": {"type": "string", "title": "History scope", "description": "Reuse this name for future batches belonging to the same client."},
+                "initialize": {"type": "boolean", "title": "Initialize history", "description": "Enable only on the first manual run for a new scope."},
+                "retentionDays": {"type": "integer", "title": "Retention period", "description": "Number of days to keep delivery history, from 1 to 180."}
+            }
         },
         "batchId": {
             "title": "Manual batch ID",
@@ -92,7 +172,32 @@
             "title": "Daily group",
             "description": "Provide id, expected supplier IDs and firstWindow as a UTC date. Supply window only for a manual backfill or resolution.",
             "type": "object",
-            "editor": "json"
+            "editor": "json",
+            "additionalProperties": false,
+            "properties": {
+                "id": {"type": "string", "title": "Group ID", "description": "Stable identifier for this supplier group."},
+                "expected": {
+                    "type": "array",
+                    "title": "Expected suppliers",
+                    "description": "Supplier IDs required for each daily window.",
+                    "items": {"type": "string"}
+                },
+                "firstWindow": {"type": "string", "title": "First window", "description": "First UTC date in YYYY-MM-DD format."},
+                "window": {"type": "string", "title": "Window", "description": "UTC date for a manual backfill or resolution."},
+                "resolution": {
+                    "type": "object",
+                    "title": "Manual resolution",
+                    "description": "Resolve a conflict for a specific group and UTC date.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "action": {"type": "string", "title": "Action", "description": "Use select to choose a delivery or skip to close a day."},
+                        "groupId": {"type": "string", "title": "Group ID", "description": "Confirm the exact group to resolve."},
+                        "window": {"type": "string", "title": "Window", "description": "Confirm the unresolved UTC date."},
+                        "supplierId": {"type": "string", "title": "Supplier ID", "description": "Supplier to resolve when selecting a delivery."},
+                        "deliveryId": {"type": "string", "title": "Delivery ID", "description": "Delivery to use for the selected supplier."}
+                    }
+                }
+            }
         },
         "maxChargeUsd": {
             "title": "Run ceiling in USD",
@@ -104,13 +209,42 @@
             "title": "Avoided downstream actions",
             "description": "Optional estimate using avoidableActions and pricePerThousandUsd. Supply both only when supported by evidence.",
             "type": "object",
-            "editor": "json"
+            "editor": "json",
+            "additionalProperties": false,
+            "properties": {
+                "avoidableActions": {"type": "integer", "title": "Avoidable actions", "description": "Number of downstream actions that can be avoided."},
+                "pricePerThousandUsd": {"type": "string", "title": "Cost per thousand", "description": "USD per thousand downstream actions as decimal text."}
+            }
         },
         "confirmEntity": {
             "title": "Confirm identity type",
             "description": "Enable only after verifying that mixed-looking fields describe the selected type.",
             "type": "boolean",
             "default": false
+        },
+        "payload": {
+            "type": "object",
+            "title": "Integration event",
+            "description": "Apify supplies this event for an upstream run.",
+            "editor": "hidden"
+        },
+        "upstreamRunId": {
+            "type": "string",
+            "title": "Upstream run",
+            "description": "Identifier of the run that produced the selected dataset.",
+            "editor": "hidden"
+        },
+        "finishedAt": {
+            "type": "string",
+            "title": "Upstream completion time",
+            "description": "Completion timestamp including the time zone.",
+            "editor": "hidden"
+        },
+        "confirmation": {
+            "type": "string",
+            "title": "Reset confirmation",
+            "description": "For a deliberate purge only. The exact scope authorizes deletion of its history.",
+            "editor": "hidden"
         }
     }
 }
