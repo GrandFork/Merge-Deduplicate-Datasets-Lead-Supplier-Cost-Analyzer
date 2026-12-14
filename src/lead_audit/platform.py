@@ -61,6 +61,13 @@ class _Progress:
                 "Unconfirmed append. Hold this run.": "unexpected dataset contents",
                 "Dataset counts did not settle.": "row count still unconfirmed",
                 "Record write unconfirmed.": "record write unconfirmed",
+                "History identity mismatch.": "check the owner and private storage names",
+                "History binding mismatch.": "history store and queue do not match",
+                "History initialization required.": "first use requires history.initialize",
+                "History storage is not empty.": "unverified existing history",
+                "State is incomplete. Review the last writer.": "incomplete history",
+                "Writer active or interrupted. Inspect the claim.": "writer already claimed",
+                "State ownership uncertain.": "could not verify the history writer",
             }.get(exc.args[0], reason)
         return f"Delivery held while {self.step} ({reason}). Do not reuse this run's output."
 
@@ -358,9 +365,19 @@ class Generation:
     request_id: str
     nonce: str
     number: int
+    binding: str | None = None
 
     @classmethod
-    async def claim(cls, store: Store, queue: Queue, run_id: str) -> Generation:
+    async def claim(
+        cls,
+        store: Store,
+        queue: Queue,
+        run_id: str,
+        *,
+        binding: str | None = None,
+        allow_legacy: bool = True,
+        initialize: bool = False,
+    ) -> Generation:
         await _restricted(store)
         await _restricted(queue)
         head = await _read(store, "HEAD")
@@ -369,11 +386,19 @@ class Generation:
             raise ValueError("State queue unavailable.")
         if head is not None:
             _check(
+                isinstance(head, dict)
+                and (head.get("binding") == binding or (allow_legacy and "binding" not in head)),
+                "History binding mismatch.",
+            )
+            _check(
                 head.get("ready") is True
                 and head.get("queue") == q.id
                 and head.get("digest") == _hash(_json(head["files"])),
                 "State is incomplete. Review the last writer.",
             )
+        elif not allow_legacy:
+            _check(initialize, "History initialization required.")
+            await _empty_history(store, queue)
         n = head["generation"] + 1 if head else 1
         nonce = f"{run_id}-{secrets.token_hex(16)}"
         # A queue is used only as a uniqueness primitive. Never fetch the URL.
@@ -383,7 +408,7 @@ class Generation:
         _check(
             not registration.was_already_present, "Writer active or interrupted. Inspect the claim."
         )
-        generation = cls(store, queue, head, registration.request_id, nonce, n)
+        generation = cls(store, queue, head, registration.request_id, nonce, n, binding)
         await generation.guard()
         return generation
 
@@ -426,6 +451,7 @@ class Generation:
             raise ValueError("State queue unavailable.")
         return {
             "generation": self.number,
+            **({"binding": self.binding} if self.binding is not None else {}),
             "queue": queue.id,
             "files": files,
             "digest": _hash(_json(files)),
@@ -472,29 +498,100 @@ class Generation:
         await _put(self.store, "HEAD", {**head, "ready": True})
 
 
-async def _secure(resource: Dataset | Store | Queue, ports: Ports, *, default: bool) -> None:
+async def _secure_run(resource: Dataset | Store | Queue, ports: Ports) -> None:
     meta = await resource.get()
     _check(
         meta
         and meta.user_id == ports.account
         and meta.act_id == ports.actor_id
-        and (not default or meta.act_run_id == ports.run_id),
+        and meta.act_run_id == ports.run_id,
         "Use only restricted storage created by this Actor.",
     )
     if meta is not None and meta.general_access != "RESTRICTED":
-        # Never change a user-selected resource or adopt an exposed state store.
-        _check(meta.act_run_id == ports.run_id, "Previously shared state is unsafe.")
         await resource.update(general_access="RESTRICTED")
     await _restricted(resource)
 
 
-async def _state(client: ApifyClientAsync, ports: Ports) -> Generation:
+async def _empty_history(store: Store, queue: Queue) -> None:
+    """Prove both storages are unused before accepting a pair without creator IDs."""
+    meta = await queue.get()
+    keys = await store.list_keys(limit=1)
+    requests = await queue.list_requests(limit=1)
+    _check(
+        meta
+        and meta.total_request_count
+        == meta.pending_request_count
+        == meta.handled_request_count
+        == 0
+        and not requests.items
+        and not requests.next_cursor
+        and keys.count == 0
+        and not keys.items
+        and not keys.is_truncated,
+        "History storage is not empty.",
+    )
+
+
+async def _state(
+    client: ApifyClientAsync, ports: Ports, spec: Spec, cfg: Configuration, progress: _Progress
+) -> Generation:
+    # Limited credentials retain access to named storage across runs. Both
+    # creator fields can be null even when the Actor created the resource.
+    # https://docs.apify.com/actors/development/permissions/migration-guide
     name = "lead-audit-private-" + _hash(_json([ports.account, ports.actor_id]))[:32]
-    state = client.key_value_store((await client.key_value_stores().get_or_create(name=name)).id)
-    queue = client.request_queue((await client.request_queues().get_or_create(name=name)).id)
-    await _secure(state, ports, default=False)
-    await _secure(queue, ports, default=False)
-    generation = await Generation.claim(state, queue, ports.run_id)
+    progress.step = "opening the history store"
+    s = await client.key_value_stores().get_or_create(name=name)
+    progress.step = "opening the history queue"
+    q = await client.request_queues().get_or_create(name=name)
+    state, queue = client.key_value_store(s.id), client.request_queue(q.id)
+    progress.step = "checking private history ownership"
+    inputs = set(spec.raw.get("sourceStores", [])) | set(spec.raw.get("crmStores", []))
+    _check(
+        s.id != cfg.default_key_value_store_id
+        and q.id != cfg.default_request_queue_id
+        and not inputs.intersection({name, s.id}),
+        "History identity mismatch.",
+    )
+
+    async def verify() -> tuple[bool, bool]:
+        linked = restricted = True
+        for resource, selected in ((state, s), (queue, q)):
+            meta = await resource.get()
+            if meta is None:
+                raise ValueError("History identity mismatch.")
+            for item in (selected, meta):
+                _check(
+                    item.id == selected.id
+                    and item.user_id == ports.account
+                    and item.name == name
+                    and (
+                        item.act_id == ports.actor_id
+                        or (item.act_id is None and item.act_run_id is None)
+                    ),
+                    "History identity mismatch.",
+                )
+                linked = linked and item.act_id == ports.actor_id
+            restricted = restricted and meta.general_access == "RESTRICTED"
+        return linked, restricted
+
+    linked, restricted = await verify()
+    initialize = spec.raw.get("history", {}).get("initialize") is True
+    if not restricted:
+        # Never adopt existing shared data. Check the entire pair before changing access.
+        progress.step = "securing empty history storage"
+        _check(initialize, "Restricted storage is required.")
+        await _empty_history(state, queue)
+        for resource in (state, queue):
+            await resource.update(general_access="RESTRICTED")
+        linked, restricted = await verify()
+        _check(restricted, "Restricted storage is required.")
+
+    progress.step = "claiming private history"
+    binding = _hash(_json([ports.account, ports.actor_id, s.id, q.id]))
+    generation = await Generation.claim(
+        state, queue, ports.run_id, binding=binding, allow_legacy=linked, initialize=initialize
+    )
+    progress.step = "restoring private history"
     await generation.restore(ports.root / "state")
     return generation
 
@@ -610,7 +707,7 @@ async def _overview(
     target = aliases.get("datasets", {}).get("overview")
     _check(target and target != cfg.default_dataset_id, "Missing run results dataset.")
     overview = client.dataset(target)
-    await _secure(overview, ports, default=True)
+    await _secure_run(overview, ports)
     meta = await overview.get()
     _check(meta and meta.id == target and meta.item_count == 0)
     page = await overview.list_items(offset=0, limit=1, clean=False, desc=False)
@@ -659,7 +756,7 @@ async def execute(
     store = client.key_value_store(cfg.default_key_value_store_id)
     queue = client.request_queue(cfg.default_request_queue_id)
     for output in (dataset, store, queue):
-        await _secure(output, ports, default=True)
+        await _secure_run(output, ports)
     # Migration can overlap the original process. Never restart publication
     # against the same default storages, even for a stateless comparison.
     lock = await queue.add_request({"unique_key": "single-writer", "url": "https://claim.invalid/"})
@@ -675,7 +772,7 @@ async def execute(
     # can retain the first value it sees, so SUMMARY only gets a terminal result.
     progress.summary_attempted = False
     try:
-        result, generation = await _process(client, ports, raw, progress)
+        result, generation = await _process(client, ports, raw, progress, cfg)
         await _publish(ports, result, dataset, store, generation, progress=progress)
     except Exception as exc:
         if not progress.summary_attempted:
@@ -706,7 +803,7 @@ async def execute(
 
 
 async def _process(
-    client: ApifyClientAsync, ports: Ports, raw: dict, progress: _Progress
+    client: ApifyClientAsync, ports: Ports, raw: dict, progress: _Progress, cfg: Configuration
 ) -> tuple[dict, Generation | None]:
     from .app import run
 
@@ -718,8 +815,7 @@ async def _process(
         _check(os.getenv("LEAD_AUDIT_PRIVATE_STATE") == "1", "Restricted state pilot is disabled.")
     progress.step = "reading selected sources"
     versions = await _resources(client, spec, ports)
-    progress.step = "opening private history"
-    generation = await _state(client, ports) if persistent else None
+    generation = await _state(client, ports, spec, cfg, progress) if persistent else None
     # The local engine and final read-only version checks precede publication.
     # A confirmed rejection here leaves the previous generation unchanged.
     try:
