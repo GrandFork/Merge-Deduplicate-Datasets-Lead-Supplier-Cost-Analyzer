@@ -12,8 +12,6 @@ from typing import Literal
 
 MAX_BYTES = 16_000_000
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-_STATELESS = "2026-07-28"
-_CLIENT = {"name": "lead-supplier-cost-analyzer", "version": "0.3"}
 INVALID = "Clear both Advanced Google fields when using a saved connection."
 PICKER = "Reselect the Google Sheets connection from the Apify picker."
 UNAVAILABLE = "Apify did not provide a usable Google connector route."
@@ -306,17 +304,14 @@ class Session:
             client.close()
 
     def start(self) -> None:
-        if self.proxy.worker:
-            # Google Workspace supports stateless tool calls through the worker.
-            # Do not claim interactive approval support in a headless Actor.
-            self.headers["MCP-Protocol-Version"] = _STATELESS
-            return
+        # Apify terminates the client connection. Negotiate the proxy's
+        # protocol and preserve its session ID even for stateless upstreams.
         result = self._post(
             "initialize",
             1,
             protocolVersion=_VERSIONS[0],
             capabilities={},
-            clientInfo=_CLIENT,
+            clientInfo={"name": "lead-supplier-cost-analyzer", "version": "0.3"},
         )
         if result.get("protocolVersion") not in _VERSIONS:
             raise ConnectorError(1, "unsupported protocol")
@@ -325,15 +320,7 @@ class Session:
 
     def read(self, name: Literal["get_spreadsheet", "get_values"], **arguments: object) -> dict:
         number = 2 if name == "get_spreadsheet" else 3
-        params: dict[str, object] = {"name": name, "arguments": arguments}
-        if self.headers.get("MCP-Protocol-Version") == _STATELESS:
-            self.headers.update({"Mcp-Method": "tools/call", "Mcp-Name": name})
-            params["_meta"] = {
-                "io.modelcontextprotocol/protocolVersion": _STATELESS,
-                "io.modelcontextprotocol/clientInfo": _CLIENT,
-                "io.modelcontextprotocol/clientCapabilities": {},
-            }
-        result = self._post("tools/call", number, **params)
+        result = self._post("tools/call", number, name=name, arguments=arguments)
         if result.get("resultType") == "input_required":
             raise ConnectorError(number, "interactive approval required")
         if result.get("isError", False) is not False:
