@@ -137,6 +137,10 @@ Use a successful `COMPLETE` run with action `compare` or `finalize` for downstre
 | `CRM_MATCHES-*.csv` | One row per direct key match. The two source IDs and one-based data row numbers identify the matching records. Indirectly suppressed copies are in the audit. |
 | `SMART_MATCHES-*.csv` | References to both records and the reason for a suggested or automatic match when smart matching is enabled. |
 
+**Clean leads.** When a mapped text column has values in the batch, a lead without that value gets an empty string in the dataset and JSONL export. Blank cells have no entry in `fieldSources`. Unused columns can be absent. For a shared lead, `exclusiveTo` remains `null`.
+
+**Excel navigation.** On Summary, select an underlined sheet name in the **Workbook tab** column to open that sheet. If the mobile preview ignores taps, download `REPORT.xlsx` from the run's default key-value store and open it in a spreadsheet app.
+
 ## Repeat deliveries and automate safely
 
 Hosted history, callbacks that depend on history, daily groups and purge are disabled by default during the pilot. In an enabled installation, initialize once on a manual comparison with `"history":{"scope":"acquisition","initialize":true}` and a unique `batchId`. Omit `initialize` thereafter. Use the same scope, entity and matching settings, and a fresh ID for each intended batch. A recognized completed batch returns a receipt. Reusing its ID with changed data can be rejected.

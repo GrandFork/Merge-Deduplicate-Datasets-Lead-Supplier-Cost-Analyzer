@@ -37,6 +37,7 @@ class Index:
         self.entity = entity
         self.secret = secret
         self.path = Path(path)
+        self.lead_columns: set[str] = set()
         self.resolved = False
         self.classified = False
         self.invalid_crm = False
@@ -115,9 +116,12 @@ def ingest(db: Index, rows: Iterable[Row]) -> None:
             score += 16 * (len(db.fields) - db.fields.index(strong[0].partition(":")[0]))
         body = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = sha256(body.encode()).digest()
-        if strong and "_custom" in row.values:
-            fields["_custom"] = row.values["_custom"]
-            body = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if strong:
+            # Track mapped columns in the existing pass, before adding raw custom payloads.
+            db.lead_columns.update(fields)
+            if "_custom" in row.values:
+                fields["_custom"] = row.values["_custom"]
+                body = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         host = domain(fields["domain"]) if "domain" in fields else ""
         rid = sql(
             """INSERT INTO records

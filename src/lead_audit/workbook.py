@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+import textwrap
 from collections.abc import Iterable, Iterator, Sequence
 from decimal import Decimal, InvalidOperation
 from itertools import islice
@@ -22,8 +23,14 @@ _CELL_LIMIT = 512
 # Reserve separate uncompressed XML budgets. Even noisy, poorly compressed data fits.
 _DETAIL_BYTES = 950_000
 _COMPARISON_BYTES = 350_000
-_TEXT, _COUNT, _USD, _PERCENT = range(4)
-_TITLE, _NOTE, _HEADER, _KPI, _BODY = 1, 2, 3, 4, 6
+_NUMBER_FORMATS = (0, 3, 164, 10, 0, 0)
+_TEXT, _COUNT, _USD, _PERCENT, _CENTER, _TAB = range(len(_NUMBER_FORMATS))
+_TITLE, _NOTE, _HEADER, _CENTER_HEADER, _KPI, _KPI_USD, _FOOTER, _CENTER_FOOTER, _BODY = range(
+    1, 10
+)
+_NUMERIC = (_COUNT, _USD, _PERCENT)
+_METRICS = (_TEXT, _COUNT, _PERCENT, _TEXT)
+_DIRECTORY = (_TEXT, _TAB, _CENTER, _TEXT)
 
 
 class Column(NamedTuple):
@@ -40,14 +47,31 @@ def _styles() -> str:
         (10, "33546D", False),
         (10, "FFFFFF", True),
         (16, "065F60", True),
+        (10, "006B71", True),
     ]
     colors = ["12314A", "E6F1F6", "086764", "E1F5EF", "F1F6F9"]
-    formats = [(0, 0, 0), (1, 2, 0), (2, 3, 0), (3, 4, 0), (4, 5, 3), (4, 5, 164)]
-    formats.extend((0, fill, num) for fill in (0, 6) for num in (0, 3, 164, 10))
+    # Font, fill, number format, vertical divider, alignment. Use the same
+    # alignment for each column's label and its values, including blank cells.
+    formats = [
+        (0, 0, 0, 0, "left"),
+        (1, 2, 0, 0, "left"),
+        (2, 3, 0, 0, "left"),
+        (3, 4, 0, 2, "left"),
+        (3, 4, 0, 2, "center"),
+        (4, 5, 3, 1, "center"),
+        (4, 5, 164, 1, "center"),
+        (2, 3, 0, 1, "left"),
+        (2, 3, 0, 1, "center"),
+    ]
+    for fill in (0, 6):
+        for kind, num in enumerate(_NUMBER_FORMATS):
+            formats.append(
+                (5 if kind == _TAB else 0, fill, num, 1, "left" if kind == _TEXT else "center")
+            )
     font_xml = "".join(
         f'<font><name val="Calibri"/><sz val="{size}"/><color rgb="FF{color}"/>'
-        f"{'<b/>' if bold else ''}</font>"
-        for size, color, bold in fonts
+        f"{'<b/>' if bold else ''}{'<u/>' if index == 5 else ''}</font>"
+        for index, (size, color, bold) in enumerate(fonts)
     )
     fill_xml = "".join(
         f'<fill><patternFill patternType="solid"><fgColor rgb="FF{color}"/>'
@@ -55,11 +79,12 @@ def _styles() -> str:
         for color in colors
     )
     xfs = "".join(
-        f'<xf fontId="{font}" fillId="{fill}" numFmtId="{num}" borderId="0" xfId="0" '
-        'applyAlignment="1" applyFont="1" applyFill="1" applyNumberFormat="1">'
-        f'<alignment vertical="center" horizontal="{"right" if num else "left"}" '
-        f'indent="1" wrapText="{int(font in (2, 3))}"/></xf>'
-        for font, fill, num in formats
+        f'<xf fontId="{font}" fillId="{fill}" numFmtId="{num}" borderId="{border}" xfId="0" '
+        'applyAlignment="1" applyBorder="1" applyFont="1" applyFill="1" applyNumberFormat="1">'
+        f'<alignment vertical="center" horizontal="{align}" '
+        f'indent="{int(align == "left")}" wrapText="{int(not num and font != 1)}" '
+        f'shrinkToFit="{int(bool(num))}"/></xf>'
+        for font, fill, num, border, align in formats
     )
     return (
         f'<styleSheet xmlns="{_MAIN}">'
@@ -68,7 +93,9 @@ def _styles() -> str:
         f'<fonts count="{len(fonts)}">{font_xml}</fonts>'
         f'<fills count="{len(colors) + 2}"><fill><patternFill patternType="none"/></fill>'
         f'<fill><patternFill patternType="gray125"/></fill>{fill_xml}</fills>'
-        '<borders count="1"><border/></borders>'
+        '<borders count="3"><border/>'
+        '<border><right style="thin"><color rgb="FFD4E3E6"/></right></border>'
+        '<border><right style="thin"><color rgb="FF5AA29E"/></right></border></borders>'
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
         f'<cellXfs count="{len(formats)}">{xfs}</cellXfs>'
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
@@ -93,15 +120,19 @@ def _row(
     cells = [f'<row r="{number}" ht="{height}" customHeight="1">']
     for index, value in enumerate(values):
         kind = kinds[index] if kinds else _TEXT
-        fmt = style or _BODY + 4 * (number % 2) + kind
-        if style == _KPI and kind == _USD:
-            fmt += 1
+        fmt = style or _BODY + len(_NUMBER_FORMATS) * (number % 2) + kind
+        if style == _HEADER and kind != _TEXT:
+            fmt = _CENTER_HEADER
+        elif style == _FOOTER and kind != _TEXT:
+            fmt = _CENTER_FOOTER
+        elif style == _KPI and kind == _USD:
+            fmt = _KPI_USD
         cell = f'<c r="{_COLUMNS[index]}{number}" s="{fmt}"'
         if value is None or value == "":
             cells.append(cell + "/>")
             continue
         # Only explicit metric columns can become numbers. IDs and phones stay text.
-        if kind != _TEXT:
+        if kind in _NUMERIC and style in (0, _KPI):
             try:
                 qty = Decimal(str(value))
             except InvalidOperation:
@@ -117,7 +148,15 @@ def _row(
     return ("".join(cells) + "</row>").encode()
 
 
-def _sheet(widths: list[int], title: str, note: str, rows: list[bytes], *, summary=False) -> bytes:
+def _sheet(
+    widths: list[int],
+    title: str,
+    note: str,
+    rows: list[bytes],
+    *,
+    summary: bool = False,
+    links: Sequence[tuple[int, str]] = (),
+) -> bytes:
     last = _COLUMNS[len(widths) - 1]
     bottom = len(rows) + 2
     frozen = 4 if summary else 3
@@ -127,6 +166,14 @@ def _sheet(widths: list[int], title: str, note: str, rows: list[bytes], *, summa
         for i, w in enumerate(widths, 1)
     )
     filters = "" if summary else f'<autoFilter ref="A3:{last}{bottom}"/>'
+    # Only fixed workbook tab names can be targets. No external links or formulas.
+    navigation = ""
+    if links:
+        items = "".join(
+            f"""<hyperlink ref="B{row}" location="'{tab}'!A1" tooltip="Open {tab}"/>"""
+            for row, tab in links
+        )
+        navigation = f"<hyperlinks>{items}</hyperlinks>"
     color = "12314A" if summary else "086764"
     return b"".join(
         [
@@ -144,7 +191,7 @@ def _sheet(widths: list[int], title: str, note: str, rows: list[bytes], *, summa
             *rows,
             (
                 f'</sheetData>{filters}<mergeCells count="2"><mergeCell ref="A1:{last}1"/>'
-                f'<mergeCell ref="A2:{last}2"/></mergeCells>'
+                f'<mergeCell ref="A2:{last}2"/></mergeCells>{navigation}'
                 '<pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>'
                 f'<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="{int(summary)}"/>'
                 "</worksheet>"
@@ -177,12 +224,13 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         note += "   •   Batch " + summary["batchId"]
     rows: list[bytes] = []
 
-    def add(values: Sequence, kinds: Sequence[int] = (), style=0, height=21):
+    def add(values: Sequence, kinds: Sequence[int] = (), style=0, height=23):
         rows.append(_row(len(rows) + 3, values, kinds, style=style, height=height))
 
     add(
         ["Source rows", "Delivered leads", "Supplier spend", "Spend per delivered lead"],
-        style=_HEADER,
+        style=_CENTER_HEADER,
+        height=27,
     )
     add(
         [
@@ -193,7 +241,7 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         ],
         [_COUNT, _COUNT, _USD, _USD],
         _KPI,
-        34,
+        38,
     )
     if reason := summary.get("combinedCostReason"):
         explanation = {
@@ -202,7 +250,7 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
             "INCOMPATIBLE_PERIOD": "Suppliers cover different periods.",
             "INCOMPATIBLE_SCOPE": "Suppliers cover different markets.",
         }
-        add(["Unavailable cost", reason, "", explanation.get(reason, "")], style=_NOTE, height=32)
+        add(["Unavailable cost", reason, "", explanation.get(reason, "")], _METRICS, _FOOTER, 32)
     fees = summary.get("combinedCharges", summary.get("charges", {}))
     if fees:
         add(
@@ -212,7 +260,7 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
                 "Separate from spend",
                 "Includes scan and delivery fees",
             ],
-            [_TEXT, _USD, _TEXT, _TEXT],
+            [_TEXT, _USD, _CENTER, _TEXT],
         )
     if (savings := summary.get("netSavingsEstimateUsd")) is not None:
         add(
@@ -221,37 +269,49 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         )
     if suppliers > 1:
         shared = summary.get("shared", 0)
-        add(["Coverage", "Leads", "Share of leads", "Supplier contribution"], style=_HEADER)
+        add(["Coverage", "Leads", "Share of leads", "Supplier contribution"], _METRICS, _HEADER)
         for label, n, detail in [
             ("Exclusive", delivered - shared, "Available from only one supplier"),
             ("Shared", shared, "Counted once across all suppliers"),
         ]:
             add(
                 [label, n, n * 100 / delivered if delivered else None, detail],
-                [_TEXT, _COUNT, _PERCENT, _TEXT],
+                _METRICS,
             )
-    add(["Row outcome", "Rows", "Share of rows", "How the row was handled"], style=_HEADER)
+    add(["Row outcome", "Rows", "Share of rows", "How the row was handled"], _METRICS, _HEADER)
     outcomes = summary.get("dispositions", {})
     for key, (label, definition) in _OUTCOMES.items():
         if key in outcomes:
             n = outcomes[key]
             add(
                 [label, n, n * 100 / scanned if scanned else None, definition],
-                [_TEXT, _COUNT, _PERCENT, _TEXT],
+                _METRICS,
             )
     for warning in summary.get("warnings", [])[:10]:
-        add(["Check results", "", "", warning], style=_NOTE, height=42)
-    add(["Full results", "Workbook tab", "Coverage", "Contents"], style=_HEADER)
-    add(["SUPPLIERS.csv", "Suppliers", "All suppliers", "Costs and eligible leads"])
-    add(["OVERLAP.csv", "Overlap", "All pairs", "Common leads for each pair of suppliers"])
-    add(["dataset.jsonl", "Clean leads", "Sample", "Delivered leads with all fields and sources"])
-    add(["AUDIT-*.csv", "Audit", "Sample", "One outcome per input row"])
+        add(["Check results", "", "", warning], _METRICS, _FOOTER, 42)
+    links: list[tuple[int, str]] = []
+
+    def reference(filename: str, tab: str, coverage: str, contents: str) -> None:
+        links.append((len(rows) + 3, tab))
+        add([filename, tab, coverage, contents], _DIRECTORY)
+
+    add(["Full results", "Workbook tab", "Coverage", "Contents"], _DIRECTORY, _HEADER)
+    reference("SUPPLIERS.csv", "Suppliers", "All suppliers", "Costs and eligible leads")
+    reference("OVERLAP.csv", "Overlap", "All pairs", "Common leads for each pair of suppliers")
+    reference(
+        "dataset.jsonl", "Clean leads", "Sample", "Delivered leads with all fields and sources"
+    )
+    reference("AUDIT-*.csv", "Audit", "Sample", "One outcome per input row")
     if any(f["name"].startswith("CRM_MATCHES-") for f in files):
-        add(["CRM_MATCHES-*.csv", "CRM matches", "Sample", "Matched rows and key types"])
+        reference("CRM_MATCHES-*.csv", "CRM matches", "Sample", "Matched rows and key types")
     if any(f["name"].startswith("SMART_MATCHES-") for f in files):
-        add(["SMART_MATCHES-*.csv", "Audit", "Evidence", "Candidate pairs and supporting signals"])
+        reference(
+            "SMART_MATCHES-*.csv", "Audit", "Evidence", "Candidate pairs and supporting signals"
+        )
     if suppliers > 1:
-        add(["LOST-*.csv", "Clean leads", "Exclusive to", "Lead IDs lost if a supplier is removed"])
+        reference(
+            "LOST-*.csv", "Clean leads", "Exclusive to", "Lead IDs lost if a supplier is removed"
+        )
     add(
         [
             "Sample limits",
@@ -259,11 +319,26 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
             "512 characters per cell",
             "Large rows can reduce the sample size.",
         ],
-        style=_NOTE,
+        _DIRECTORY,
+        style=_FOOTER,
         height=30,
     )
     title = "Lead supplier comparison" if suppliers > 1 else "Lead delivery summary"
-    return _sheet([29, 23, 24, 49], title, note, rows, summary=True)
+    return _sheet([30, 26, 26, 46], title, note, rows, summary=True, links=links)
+
+
+def _row_height(columns: list[Column], values: Sequence) -> int:
+    """Give long text space to wrap without letting one record fill the entire screen."""
+    lines = 1
+    for col, value in zip(columns, values, strict=True):
+        if col.kind in _NUMERIC or not value:
+            continue
+        text = _text(value) if isinstance(value, list) else str(value)[:_CELL_LIMIT]
+        width = max(1, col.width - 3)
+        if len(text) > width or "\n" in text or "\r" in text:
+            count = sum(max(1, len(textwrap.wrap(line, width))) for line in text.splitlines())
+            lines = max(lines, min(count, 6))
+    return 23 + 15 * (lines - 1)
 
 
 def _table(
@@ -275,13 +350,13 @@ def _table(
     *,
     detail: bool = False,
 ) -> bytes:
-    rows = [_row(3, [col.label for col in columns], style=_HEADER, height=32)]
     kinds = [col.kind for col in columns]
+    rows = [_row(3, [col.label for col in columns], kinds, style=_HEADER, height=34)]
     remaining = _DETAIL_BYTES if detail else _COMPARISON_BYTES
     populated: set[int] = set()
     for record in islice(records, _SAMPLE):
         values = [record.get(c.field) for c in columns]
-        row = _row(len(rows) + 3, values, kinds)
+        row = _row(len(rows) + 3, values, kinds, height=_row_height(columns, values))
         if len(row) > remaining:
             break
         remaining -= len(row)
@@ -293,7 +368,7 @@ def _table(
     widths = [col.width for col in columns]
     if len(populated) >= 3:
         widths = [
-            w if i in populated or columns[i].kind != _TEXT else 0 for i, w in enumerate(widths)
+            w if i in populated or columns[i].kind in _NUMERIC else 0 for i, w in enumerate(widths)
         ]
     return _sheet(widths, title, note, rows)
 
@@ -301,7 +376,7 @@ def _table(
 def _supplier_columns(multi: bool) -> list[Column]:
     columns = [
         Column("label", "Supplier", 26),
-        Column("id", "ID", 18),
+        Column("id", "ID", 18, _CENTER),
         Column("raw", "Source rows", 17, _COUNT),
         Column("usable", "Usable", 15, _COUNT),
         Column("eligible", "Eligible", 15, _COUNT),
@@ -370,8 +445,8 @@ def _sheets(folder: Path, summary: dict, files: list[dict]) -> Iterator[tuple[st
             if multi
             else "A comparison needs at least two suppliers.",
             [
-                Column("supplierA", "Supplier A", 32),
-                Column("supplierB", "Supplier B", 32),
+                Column("supplierA", "Supplier A", 32, _CENTER),
+                Column("supplierB", "Supplier B", 32, _CENTER),
                 Column("count", "Shared leads", 24, _COUNT),
             ],
             pairs,
@@ -388,12 +463,12 @@ def _sheets(folder: Path, summary: dict, files: list[dict]) -> Iterator[tuple[st
                 Column("email", "Email", 34),
                 Column("company", "Company", 26),
                 Column("title", "Title", 28),
-                Column("supplierIds", "Suppliers", 22),
-                Column("exclusiveTo", "Exclusive to", 19),
+                Column("supplierIds", "Suppliers", 22, _CENTER),
+                Column("exclusiveTo", "Exclusive to", 19, _CENTER),
                 Column("phone", "Phone", 22),
                 Column("linkedin", "LinkedIn", 36),
                 Column("domain", "Domain", 27),
-                Column("customId", "Custom ID", 24),
+                Column("customId", "Custom ID", 24, _CENTER),
                 Column("placeId", "Place ID", 30),
                 Column("companyPhone", "Company phone", 22),
                 Column("conflicts", "Conflicting fields", 26),
@@ -405,7 +480,7 @@ def _sheets(folder: Path, summary: dict, files: list[dict]) -> Iterator[tuple[st
         ),
     )
     source = [
-        Column("supplierId", "Supplier ID", 20),
+        Column("supplierId", "Supplier ID", 20, _CENTER),
         Column("sourceId", "Source ID", 50),
         Column("row", "Source row", 17, _COUNT),
     ]
@@ -432,7 +507,7 @@ def _sheets(folder: Path, summary: dict, files: list[dict]) -> Iterator[tuple[st
             [
                 Column("crmSourceId", "CRM source ID", 37),
                 Column("crmRow", "CRM row", 16, _COUNT),
-                Column("matchedBy", "Matched by", 20),
+                Column("matchedBy", "Matched by", 20, _CENTER),
             ],
         ),
     ]:
@@ -481,7 +556,8 @@ def write_workbook(folder: Path, summary: dict, files: list[dict]) -> Path:
         put(
             "xl/workbook.xml",
             f'<workbook xmlns="{_MAIN}" xmlns:r="{_REL}">'
-            f"<bookViews><workbookView/></bookViews><sheets>{''.join(sheets)}</sheets></workbook>",
+            '<bookViews><workbookView showSheetTabs="1" activeTab="0"/></bookViews>'
+            f"<sheets>{''.join(sheets)}</sheets></workbook>",
         )
         put(
             "xl/_rels/workbook.xml.rels",

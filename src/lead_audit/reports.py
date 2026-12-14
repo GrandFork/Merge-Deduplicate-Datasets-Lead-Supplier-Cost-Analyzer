@@ -153,6 +153,9 @@ def iter_leads(db: Index, spec: Spec) -> Iterator[dict]:
     """Read in delivery order and fold one ranked group at a time, even for a huge fan-in."""
     if not db.classified:
         raise ValueError("Only classified leads can be delivered")
+    # Apify shows missing cells as "undefined". Pad only mapped columns, after
+    # merging, so blanks never compete with values or acquire false provenance.
+    blanks = dict.fromkeys(sorted(db.lead_columns), "")
     ranked = db.conn.execute("""SELECT c.lead_id,r.supplier,r.source,r.number,p.body
         FROM clusters c INDEXED BY outputs
         CROSS JOIN records r INDEXED BY ranked ON r.gid=c.gid
@@ -194,6 +197,7 @@ def iter_leads(db: Index, spec: Spec) -> Iterator[dict]:
                     conflicts.add(key)
         ids = sorted(suppliers)
         yield {
+            **blanks,
             **fields,
             "leadId": lead,
             "entity": spec.entity,
