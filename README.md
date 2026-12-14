@@ -43,6 +43,8 @@ Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for l
 
 Use the same source formats inside `exclusions` for one-off checks. History, scheduled runs and age checks require a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. Use a fresh key-value store for a time-sensitive CSV export.
 
+**Fixing a column mapping.** The run status and `SUMMARY.message` point to the field in your original input. For example, `suppliers[0].sources[0].mapping.customId` means the first supplier's first source. Copy the column header exactly, including capitalization and spaces, into the mapping value or rename the source column to match. A suggested header is a spelling hint only. The Actor never substitutes it automatically.
+
 ### Example with two suppliers
 
 ```json

@@ -137,6 +137,7 @@ class _Scan:
 
     def __init__(self, source: _Input, spec: Spec):
         self.source = source
+        self.input_path = spec.source_paths.get(source.source_id, "")
         self.identity = set(match_fields(source.ref.get("type", spec.entity), spec.raw))
         self.containers: set[str] = set()
         self.digest = hashlib.sha256()
@@ -208,6 +209,7 @@ class _Scan:
             ref.get("mapping", {}),
             ref.get("preset"),
             infer_custom_id="customId" in self.identity,
+            source_path=self.input_path,
         )
 
 

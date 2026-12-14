@@ -1,10 +1,11 @@
 """Dispatch trusted resource handles and untrusted Actor input through the same engine."""
 
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .contracts import Spec, parse_spec
+from .contracts import parse_spec
 from .delivery import Ports, charges, compare, sweep_journals, write_json
 
 
@@ -51,7 +52,7 @@ async def _run(raw: dict, ports: Ports, summary_file: Path) -> dict:
     if spec.action in {"compare", "preview"} and "group" in raw:
         raise ValueError("Keep grouped stages and one-off comparisons separate.")
     if spec.action == "compare" and not spec.batch_id:
-        spec = Spec(dict(spec.raw, batchId=ports.run_id))
+        spec = replace(spec, raw=dict(spec.raw, batchId=ports.run_id))
     if spec.action == "preview":
         opts = {"counts": ports.preview_counts} if ports.preview_counts is not None else {}
         result = await sources.preview(spec, ports.resources, now=ports.now, **opts)

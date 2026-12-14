@@ -2,7 +2,7 @@
 
 import re
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
 
@@ -32,6 +32,8 @@ class Spec:
     """Use parse_spec for untrusted input. Internal workflows may build a trusted Spec."""
 
     raw: dict
+    # Original input positions are for diagnostics only. Keep them out of replay fingerprints.
+    source_paths: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def action(self) -> str:
@@ -144,6 +146,14 @@ def processing_options(raw: dict) -> dict:
         "preserveCustomFields": True,
     }
     return {key: raw[key] for key, value in defaults.items() if key in raw and raw[key] != value}
+
+
+class ColumnMappingError(ValueError):
+    """Keep header suggestions out of logs. Paths use indexes and known field names only."""
+
+    def __init__(self, path: str, problem: str, detail: str = ""):
+        self.log_message = f"{path} {problem}"
+        super().__init__(f"{path} {detail}" if detail else self.log_message)
 
 
 class UnknownInputField(ValueError):
@@ -308,7 +318,7 @@ def _resources(raw: dict, key: str) -> set[str]:
     return ids
 
 
-def _bindings(spec: Spec, refs: list[dict], role: str, seen: set[str]) -> None:
+def _bindings(spec: Spec, refs: list[tuple[dict, str]], role: str) -> None:
     """Selections authorize a resource. References bind it to a role, including its CSV key."""
     raw = spec.raw
     datasets = _resources(raw, role + "Datasets")
@@ -316,12 +326,12 @@ def _bindings(spec: Spec, refs: list[dict], role: str, seen: set[str]) -> None:
     if role == "source" and "datasetId" in raw:
         datasets.add(_identifier(raw["datasetId"], _STORAGE))
     used_stores: set[str] = set()
-    for ref in refs:
+    for ref, path in refs:
         _check(not INTAKE_FIELDS.intersection(ref), "Prepare pasted and linked inputs first.")
         value = ref.get("id")
-        if not isinstance(value, str) or value in seen:
+        if not isinstance(value, str) or value in spec.source_paths:
             raise ValueError("Provide a unique ID for each source.")
-        seen.add(value)
+        spec.source_paths[value] = path
         storage, separator, key = value.partition("/")
         _identifier(storage, _STORAGE)
         if separator:
@@ -332,11 +342,16 @@ def _bindings(spec: Spec, refs: list[dict], role: str, seen: set[str]) -> None:
             _check(storage in datasets, "Select the referenced dataset with READ permission.")
             datasets.remove(storage)
         mapping = ref.get("mapping", {})
-        _check(
-            isinstance(mapping, dict)
-            and all(k in FIELDS and isinstance(v, str) and v.strip() for k, v in mapping.items()),
-            "Provide supported target fields and nonempty column names.",
-        )
+        if not isinstance(mapping, dict):
+            raise ColumnMappingError(
+                f"{path}.mapping", 'must be an object such as {"customId":"Client"}.'
+            )
+        for target, header in mapping.items():
+            # validate_field_names already restricted target to FIELDS.
+            if not isinstance(header, str) or not header.strip():
+                raise ColumnMappingError(
+                    f"{path}.mapping.{target}", "needs the exact column header as nonempty text."
+                )
         _check(
             ref.get("preset", "generic") in PRESETS, "Use a supported preset or generic mapping."
         )
@@ -365,10 +380,9 @@ def parse_spec(raw: dict) -> Spec:
         "Provide one to twenty suppliers for a comparison.",
     )
     _check(spec.action != "stage" or len(suppliers) == 1, "Stage exactly one supplier at a time.")
-    seen: set[str] = set()
-    refs: list[dict] = []
+    refs: list[tuple[dict, str]] = []
     ids: set[str] = set()
-    for supplier in suppliers:
+    for i, supplier in enumerate(suppliers):
         supplier_id = _identifier(supplier.get("id"))
         _check(supplier_id not in ids, "Use unique supplier IDs.")
         ids.add(supplier_id)
@@ -390,14 +404,14 @@ def parse_spec(raw: dict) -> Spec:
             supplier.setdefault("sources", [{"id": raw["datasetId"]}])
         sources = _objects(supplier.get("sources", []))
         _check(bool(sources) == needs_sources, "Assign source IDs when comparing or staging only.")
-        refs.extend(sources)
-    _bindings(spec, refs, "source", seen)
+        refs.extend((ref, f"suppliers[{i}].sources[{j}]") for j, ref in enumerate(sources))
+    _bindings(spec, refs, "source")
     suppliers.sort(key=lambda x: x["id"])
     for supplier in suppliers:
         supplier.get("sources", []).sort(key=lambda x: x["id"])
 
     exclusions = _objects(spec.exclusions)
-    _bindings(spec, exclusions, "crm", seen)
+    _bindings(spec, [(ref, f"exclusions[{i}]") for i, ref in enumerate(exclusions)], "crm")
     for ref in exclusions:
         kind = ref.setdefault("type", spec.entity)
         _check(kind in (spec.entity, "company"), "Choose a compatible suppression type.")

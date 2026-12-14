@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import connections
-from .contracts import Spec, UnknownInputField, parse_spec, validate_field_names
+from .contracts import ColumnMappingError, Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
 from .delivery import encoded as _json
@@ -56,6 +56,11 @@ class _Progress:
                 return f"Startup stopped ({exc.issue.value}). No rows processed."
             return f"Delivery held ({exc.issue.value}). Do not reuse this run's output."
         if isinstance(exc, UnknownInputField) and self.step == "validating input":
+            return f"{exc} No leads delivered."
+        if isinstance(exc, ColumnMappingError) and self.step in (
+            "validating input",
+            "processing source rows",
+        ):
             return f"{exc} No leads delivered."
         status = getattr(exc, "status_code", None)
         reason = type(exc).__name__
@@ -1099,7 +1104,11 @@ async def _process(
             await version.verify()
     except ValueError as exc:
         # A specialized error (e.g. an ambiguous ledger receipt) stays held.
-        if generation and type(exc) is ValueError and not (ports.meter and ports.meter.outstanding):
+        if (
+            generation
+            and type(exc) in (ValueError, ColumnMappingError)
+            and not (ports.meter and ports.meter.outstanding)
+        ):
             await generation.discard_local()
         raise
     result["simulated"] = ports.meter is None
@@ -1187,4 +1196,4 @@ async def main() -> None:
             Actor.exit_code = 1
             message = progress.failure(exc)
             Actor.status_message = message
-            Actor.log.error(message)
+            Actor.log.error(exc.log_message if isinstance(exc, ColumnMappingError) else message)

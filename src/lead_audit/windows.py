@@ -15,6 +15,7 @@ import sqlite3
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -512,7 +513,7 @@ async def _prepare(
     if spec.exclusions:
         from .sources import snapshot
 
-        crm = Spec({**spec.raw, "suppliers": []})
+        crm = replace(spec, raw={**spec.raw, "suppliers": []})
         snapshots.extend(await snapshot(crm, folder, ports.resources, now=ports.now))
     if len({s.source_id for s in snapshots}) != len(snapshots):
         raise ValueError("Use a different source ID for every supplier and exclusion list.")
