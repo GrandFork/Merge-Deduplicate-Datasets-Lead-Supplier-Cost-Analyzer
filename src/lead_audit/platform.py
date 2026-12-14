@@ -6,6 +6,7 @@ stops on a durable hold. Never replay an unacknowledged dataset POST.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -35,6 +36,29 @@ LIMIT = 4_000_000
 CHUNK = 3_900_000
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 Guard = Callable[[], Awaitable[None]]
+
+
+@dataclass
+class _Progress:
+    """Only static stage names and safe categories may reach the run banner."""
+
+    step: str = "starting the Actor"
+
+    def failure(self, exc: Exception) -> str:
+        status = getattr(exc, "status_code", None)
+        reason = type(exc).__name__
+        if type(status) is int and 400 <= status <= 599:
+            reason = f"HTTP {status}"
+        elif isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
+            reason = {
+                "Restricted storage is required.": "storage is not restricted",
+                "Insufficient budget for the remaining events": "simulated budget exceeded",
+                "Nonempty output held for reconciliation.": "output already contains rows",
+                "Unconfirmed append. Hold this run.": "unexpected dataset contents",
+                "Dataset counts did not settle.": "row count still unconfirmed",
+                "Record write unconfirmed.": "record write unconfirmed",
+            }.get(exc.args[0], reason)
+        return f"Delivery held while {self.step} ({reason}). Do not reuse this run's output."
 
 
 def _check(
@@ -232,33 +256,67 @@ async def _restricted(resource: Store | Queue | Dataset) -> None:
     _check(meta and meta.general_access == "RESTRICTED", "Restricted storage is required.")
 
 
+async def _verify_append(dataset: Dataset, offset: int, body: str, *, final: bool) -> None:
+    """Read back the exact rows once visible. Never retry an append.
+
+    Apify documents a counter lag of up to five seconds after a push. Require
+    complete rows before advancing and reconcile both totals on the last page.
+    https://docs.apify.com/api/v2/dataset-get
+    """
+    rows = json.loads(body)
+    end = offset + len(rows)
+    # The extra row detects an unexpected append even with a stale total.
+    for delay in (0, 0.25, 0.5, 1, 2, 2):
+        if delay:
+            await asyncio.sleep(delay)
+        meta = await dataset.get()
+        if meta is None or meta.general_access != "RESTRICTED":
+            raise ValueError("Restricted storage is required.")
+        page = await dataset.list_items(offset=offset, limit=len(rows) + 1, clean=False, desc=False)
+        _check(
+            0 <= meta.item_count <= end
+            and 0 <= page.total <= end
+            and page.offset == offset
+            and page.count == len(page.items) <= len(rows)
+            and _json(page.items) == _json(rows[: page.count]),
+            "Unconfirmed append. Hold this run.",
+        )
+        if page.count == len(rows) and (not final or page.total == meta.item_count == end):
+            return
+    raise ValueError("Dataset counts did not settle.")
+
+
 async def publish_rows(
-    dataset: Dataset, path: Path, expected: int, guard: Guard | None = None
+    dataset: Dataset,
+    path: Path,
+    expected: int,
+    guard: Guard | None = None,
+    *,
+    progress: _Progress | None = None,
 ) -> None:
     # Preflight every row before the first externally visible append.
+    progress = progress or _Progress()
+    progress.step = "checking the output dataset"
     _check(sum(n for _, n in _pages(path)) == expected, "Output count mismatch.")
     current = await dataset.get()
-    _check(current and current.item_count == 0, "Nonempty output held for reconciliation.")
+    _check(current and current.general_access == "RESTRICTED", "Restricted storage is required.")
+    first = await dataset.list_items(offset=0, limit=1, clean=False, desc=False)
+    _check(
+        current and current.item_count == first.total == first.count == 0 and not first.items,
+        "Nonempty output held for reconciliation.",
+    )
     offset = 0
     for body, n in _pages(path):
+        progress.step = "checking write access"
         if guard:
             await guard()
         await _restricted(dataset)
+        progress.step = "writing leads"
         await dataset.push_items(body)
-        page = await dataset.list_items(offset=offset, limit=n, clean=False, desc=False)
-        _check(
-            page.total == offset + n
-            and page.offset == offset
-            and page.count == n
-            and _json(page.items) == _json(json.loads(body)),
-            "Unconfirmed append. Hold this run.",
-        )
+        progress.step = "verifying the saved leads"
+        await _verify_append(dataset, offset, body, final=offset + n == expected)
         offset += n
-    current = await dataset.get()
-    _check(
-        current and current.item_count == expected and current.general_access == "RESTRICTED",
-        "Verify the output before resuming.",
-    )
+    _check(offset == expected, "Output count mismatch.")
 
 
 async def _read(store: Store, key: str) -> Any:
@@ -438,15 +496,27 @@ async def _state(client: ApifyClientAsync, ports: Ports) -> Generation:
 
 
 async def _publish(
-    ports: Ports, result: dict, dataset: Dataset, store: Store, generation: Generation | None
+    ports: Ports,
+    result: dict,
+    dataset: Dataset,
+    store: Store,
+    generation: Generation | None,
+    *,
+    progress: _Progress | None = None,
 ) -> None:
+    progress = progress or _Progress()
+
     async def finish() -> None:
+        progress.step = "saving the final summary"
         await _restricted(dataset)
         await _put(store, "SUMMARY", result)
+        progress.step = "confirming the saved state"
 
     if result["status"] == "COMPLETE":
+        progress.step = "checking the delivery files"
         files = result["manifest"]
         verify_manifest(ports.output, files)
+        progress.step = "saving the CSV reports"
         for item in files:
             if item["name"] == "dataset.jsonl":
                 continue
@@ -464,19 +534,30 @@ async def _publish(
             ports.output / "dataset.jsonl",
             result["delivered"],
             generation.guard if generation else None,
+            progress=progress,
         )
     else:
         _check(result["delivered"] == 0)
     if generation:
+        progress.step = "saving private history"
         await generation.commit(ports.root / "state", finish)
     else:
         await finish()
 
 
-async def execute(client: ApifyClientAsync, cfg: Configuration, raw: dict, root: Path) -> dict:
+async def execute(
+    client: ApifyClientAsync,
+    cfg: Configuration,
+    raw: dict,
+    root: Path,
+    *,
+    progress: _Progress | None = None,
+) -> dict:
     """Process one restricted, unmetered platform run. Inject the SDK client in tests."""
     from .app import run
 
+    progress = progress or _Progress()
+    progress.step = "checking the Actor configuration"
     if not (
         cfg.is_at_home
         and cfg.actor_permission_level == "LIMITED_PERMISSIONS"
@@ -499,6 +580,7 @@ async def execute(client: ApifyClientAsync, cfg: Configuration, raw: dict, root:
         preview_counts={},
         ceiling=str(cfg.max_total_charge_usd) if cfg.max_total_charge_usd is not None else None,
     )
+    progress.step = "securing run storage"
     dataset = client.dataset(cfg.default_dataset_id)
     store = client.key_value_store(cfg.default_key_value_store_id)
     queue = client.request_queue(cfg.default_request_queue_id)
@@ -516,17 +598,22 @@ async def execute(client: ApifyClientAsync, cfg: Configuration, raw: dict, root:
         "Existing publication requires reconciliation.",
     )
     await _put(store, "SUMMARY", {"status": "INCOMPLETE", "delivered": 0})
+    progress.step = "validating input"
     normalized = normalize_event(raw, cfg.actor_id)
     spec = parse_spec(normalized)
     persistent = spec.action != "preview" and ("history" in spec.raw or spec.action != "compare")
     if persistent:
         _check(os.getenv("LEAD_AUDIT_PRIVATE_STATE") == "1", "Restricted state pilot is disabled.")
+    progress.step = "reading selected sources"
     versions = await _resources(client, spec, ports)
+    progress.step = "opening private history"
     generation = await _state(client, ports) if persistent else None
     # The local engine and final read-only version checks precede publication.
     # A confirmed rejection here leaves the previous generation unchanged.
     try:
+        progress.step = "processing source rows"
         result = await run(normalized, ports, normalized=True)
+        progress.step = "verifying source versions"
         for version in versions:
             await version.verify()
     except ValueError as exc:
@@ -535,7 +622,7 @@ async def execute(client: ApifyClientAsync, cfg: Configuration, raw: dict, root:
             await generation.discard_local()
         raise
     result["simulated"] = True
-    await _publish(ports, result, dataset, store, generation)
+    await _publish(ports, result, dataset, store, generation, progress=progress)
     return result
 
 
@@ -544,6 +631,7 @@ async def main() -> None:
     from apify import Actor
 
     async with Actor:
+        progress = _Progress()
         try:
             with tempfile.TemporaryDirectory(prefix="lead-audit-") as folder:
                 result = await execute(
@@ -551,13 +639,14 @@ async def main() -> None:
                     Actor.configuration,
                     await Actor.get_input(),
                     Path(folder),
+                    progress=progress,
                 )
             Actor.status_message = "Lead comparison · " + result["status"]
             if result["status"] == "HELD":
                 Actor.exit_code = 1
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             # The SDK logs unhandled exception values, including URLs and record data.
             Actor.exit_code = 1
-            Actor.status_message = (
-                "Delivery held. Check READ access, settings and the restricted run summary."
-            )
+            message = progress.failure(exc)
+            Actor.status_message = message
+            Actor.log.error(message)
