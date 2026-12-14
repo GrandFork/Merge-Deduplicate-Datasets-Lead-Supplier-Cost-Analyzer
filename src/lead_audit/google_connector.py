@@ -1,22 +1,109 @@
 """Read Google Sheets through the Apify MCP proxy for this run only."""
 
 import json
+import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass
-from http.client import HTTPException, HTTPResponse, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
+from ipaddress import IPv4Address
 from typing import Literal
 
 MAX_BYTES = 16_000_000
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 INVALID = "Clear both Advanced Google fields when using a saved connection."
 PICKER = "Reselect the Google Sheets connection from the Apify picker."
-UNAVAILABLE = "Apify did not provide a usable Google connector route or run token."
+UNAVAILABLE = "Apify did not provide a usable Google connector route."
+NO_TOKEN = "The Apify run token is unavailable for the Google connector."
+UNSUPPORTED = "The Google connector route format is unsupported."
+WORKER_ROUTE = "Apify supplied an unsupported internal Google connector route."
 MISSING = "Add a Google Sheets link or clear Connect Google Account."
 DENIED = "Check Connect Google Account, Google Sheets access, tab and range."
 
 # The route is supplied by Apify. Never accept an endpoint or bearer from Actor input.
-_BASE = re.compile(r"https://((?:[a-z0-9-]+\.)+apify\.(?:com|net))((?:/[A-Za-z0-9_-]+)*)/?")
+_BASE = re.compile(
+    r"https://((?:[a-z0-9-]+\.)+apify\.(?:com|net))(?::443)?((?:/[A-Za-z0-9_-]+)*)/?"
+)
+_WORKER = re.compile(r"http://(10(?:\.[0-9]{1,3}){3}):8012/?")
+_STAGES = {1: "initialization", None: "handshake", 2: "metadata", 3: "values"}
+_REASONS = (
+    "connection failed",
+    "invalid reply",
+    "request rejected",
+    "tool rejected the request",
+    "unsupported protocol",
+    "unsupported document",
+    "permission denied",
+    "document not found",
+    "invalid arguments",
+    "invalid tab",
+    "invalid data",
+    "empty range",
+    *(
+        f"HTTP {code}"
+        for code in (
+            200,
+            301,
+            302,
+            307,
+            308,
+            400,
+            401,
+            403,
+            404,
+            405,
+            406,
+            408,
+            409,
+            413,
+            415,
+            422,
+            429,
+            500,
+            502,
+            503,
+            504,
+        )
+    ),
+)
+MESSAGES = frozenset(
+    f"Google connector {stage} failed ({reason})."
+    for stage in _STAGES.values()
+    for reason in _REASONS
+) | {PICKER, INVALID, MISSING, UNAVAILABLE, UNSUPPORTED, WORKER_ROUTE, NO_TOKEN, DENIED}
+
+
+def hosted_base() -> str:
+    """Prefer the current platform setting. Never replace a rejected route with another."""
+    for key in ("ACTOR_MCP_CONNECTOR_BASE_URL", "ACTOR_MCP_PROXY_URL", "APIFY_MCP_PROXY_URL"):
+        if key in os.environ:
+            return os.environ[key]
+    return ""
+
+
+class ConnectorError(ValueError):
+    """Only static stage and reason labels may reach the status line or receipt."""
+
+    def __init__(self, number: int | None, reason: str) -> None:
+        if reason not in _REASONS:
+            reason = "request rejected"
+        super().__init__(f"Google connector {_STAGES[number]} failed ({reason}).")
+
+
+def _rejection(payload: object) -> str:
+    # Never echo remote text. It may contain a sheet link or account information.
+    detail = str(payload)[:4096].lower()
+    for fragment, reason in (
+        ("not supported for this document", "unsupported document"),
+        ("permission_denied", "permission denied"),
+        ("does not have permission", "permission denied"),
+        ("requested entity was not found", "document not found"),
+        ("invalid_argument", "invalid arguments"),
+        ("invalid params", "invalid arguments"),
+    ):
+        if fragment in detail:
+            return reason
+    return "tool rejected the request"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -24,9 +111,15 @@ class Proxy:
     host: str
     path: str
     token: str
+    worker: bool = False
+
+    def connect(self, timeout: int) -> HTTPConnection:
+        if self.worker:
+            return HTTPConnection(self.host, 8012, timeout=timeout)
+        return HTTPSConnection(self.host, timeout=timeout)
 
 
-def bind(connector: object, base: str, token: str | None) -> Proxy:
+def bind(connector: object, base: str, token: str | None, *, hosted: bool = False) -> Proxy:
     # Apify Console can supply a workspace-local ~name instead of an opaque ID.
     # Preserve the tilde for the proxy. Never allow a second path segment.
     if (
@@ -35,10 +128,23 @@ def bind(connector: object, base: str, token: str | None) -> Proxy:
         or not re.fullmatch(r"~?[a-zA-Z0-9_-]+", connector)
     ):
         raise ValueError(PICKER)
-    match = _BASE.fullmatch(base)
-    if not match or not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+        raise ValueError(NO_TOKEN)
+    if not base:
         raise ValueError(UNAVAILABLE)
-    return Proxy(match[1], f"{match[2]}/{connector}", token)
+    match = _BASE.fullmatch(base)
+    if match:
+        return Proxy(match[1], f"{match[2]}/{connector}", token)
+    # Apify also places the MCP proxy on the current worker. Only the verified
+    # hosted entry point can opt in, using the exact platform-injected address.
+    if hosted and base == hosted_base() and base.startswith("http://"):
+        worker = _WORKER.fullmatch(base)
+        if worker:
+            with suppress(ValueError):
+                host = str(IPv4Address(worker[1]))
+                return Proxy(host, f"/{connector}", token, worker=True)
+        raise ValueError(WORKER_ROUTE)
+    raise ValueError(UNSUPPORTED)
 
 
 def _message(response: HTTPResponse) -> dict:
@@ -89,7 +195,7 @@ class Session:
         request: dict = {"jsonrpc": "2.0", "method": method}
         if number is not None:
             request.update(id=number, params=params)
-        client = HTTPSConnection(self.proxy.host, timeout=20)
+        client = self.proxy.connect(timeout=20)
         try:
             client.request(
                 "POST", self.proxy.path, body=json.dumps(request).encode(), headers=self.headers
@@ -98,14 +204,15 @@ class Session:
             if number is None and response.status == 202:
                 return {}
             if response.status != 200 or number is None:
-                raise ValueError(DENIED)
+                raise ConnectorError(number, f"HTTP {response.status}")
             msg = _message(response)
+            if isinstance(msg, dict) and "error" in msg:
+                raise ConnectorError(number, _rejection(msg["error"]))
             if (
                 not isinstance(msg, dict)
                 or msg.get("jsonrpc") != "2.0"
                 or type(msg.get("id")) is not int
                 or msg["id"] != number
-                or "error" in msg
                 or "method" in msg
                 or not isinstance(msg.get("result"), dict)
             ):
@@ -117,6 +224,12 @@ class Session:
                         raise ValueError(DENIED)
                     self.headers["MCP-Session-Id"] = session
             return msg["result"]
+        except ConnectorError:
+            raise
+        except (OSError, HTTPException):
+            raise ConnectorError(number, "connection failed") from None
+        except (ValueError, AttributeError, TypeError, LookupError):
+            raise ConnectorError(number, "invalid reply") from None
         finally:
             client.close()
 
@@ -129,7 +242,7 @@ class Session:
             clientInfo={"name": "lead-supplier-cost-analyzer", "version": "0.3"},
         )
         if result.get("protocolVersion") not in _VERSIONS:
-            raise ValueError(DENIED)
+            raise ConnectorError(1, "unsupported protocol")
         self.headers["MCP-Protocol-Version"] = result["protocolVersion"]
         self._post("notifications/initialized")
 
@@ -137,7 +250,7 @@ class Session:
         number = 2 if name == "get_spreadsheet" else 3
         result = self._post("tools/call", number, name=name, arguments=arguments)
         if result.get("isError", False) is not False:
-            raise ValueError(DENIED)
+            raise ConnectorError(number, _rejection(result.get("content")))
         data = result.get("structuredContent")
         if data is None:
             (block,) = result["content"]
@@ -153,7 +266,7 @@ class Session:
             return
         # DELETE ends only the ephemeral MCP session. Stateless servers can reject it.
         with suppress(OSError, HTTPException, ValueError):
-            client = HTTPSConnection(self.proxy.host, timeout=5)
+            client = self.proxy.connect(timeout=5)
             try:
                 client.request("DELETE", self.proxy.path, headers=self.headers)
                 client.getresponse()

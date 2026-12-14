@@ -134,18 +134,30 @@ def _cell(value: object) -> str:
 def _connected(sheet: Sheet, proxy: google_connector.Proxy) -> str:
     with closing(google_connector.Session(proxy)) as session:
         session.start()
-        metadata = session.read(
-            "get_spreadsheet",
-            spreadsheetId=sheet.id,
-            fields=[
-                "sheets.properties.sheetId",
-                "sheets.properties.title",
-                "sheets.properties.index",
-            ],
-        )["content"]
-        selection = _selection(sheet, metadata)
-        data = session.read("get_values", spreadsheetId=sheet.id, range=selection)["values"]
-        return _csv(data, typed=True)
+        try:
+            metadata = session.read(
+                "get_spreadsheet",
+                spreadsheetId=sheet.id,
+                fields=[
+                    "sheets.properties.sheetId",
+                    "sheets.properties.title",
+                    "sheets.properties.index",
+                ],
+            )["content"]
+            selection = _selection(sheet, metadata)
+        except google_connector.ConnectorError:
+            raise
+        except (ValueError, TypeError, LookupError, AttributeError):
+            raise google_connector.ConnectorError(2, "invalid tab") from None
+        try:
+            data = session.read("get_values", spreadsheetId=sheet.id, range=selection)["values"]
+            if data == []:
+                raise google_connector.ConnectorError(3, "empty range")
+            return _csv(data, typed=True)
+        except google_connector.ConnectorError:
+            raise
+        except (ValueError, TypeError, LookupError, AttributeError, csv.Error):
+            raise google_connector.ConnectorError(3, "invalid data") from None
 
 
 def _csv(data: list, *, typed: bool = False) -> str:
@@ -190,6 +202,8 @@ def download(sheet: Sheet, *, connections: Settings | None = None) -> str:
             params["range"] = sheet.cells
         path = f"/spreadsheets/d/{sheet.id}/export?" + urlencode(params)
         return _get("docs.google.com", path, "text/csv")
+    except google_connector.ConnectorError:
+        raise
     except (
         OSError,
         HTTPException,

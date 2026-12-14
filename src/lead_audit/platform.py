@@ -67,14 +67,7 @@ class _Progress:
         if type(status) is int and 400 <= status <= 599:
             reason = f"HTTP {status}"
         elif isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
-            if exc.args[0] in (
-                google_connector.INVALID,
-                google_connector.PICKER,
-                google_connector.UNAVAILABLE,
-                google_connector.MISSING,
-                google_connector.DENIED,
-                *sheets.INPUT_MESSAGES,
-            ):
+            if exc.args[0] in google_connector.MESSAGES or exc.args[0] in sheets.INPUT_MESSAGES:
                 return f"{exc.args[0]} No leads delivered."
             reason = {
                 "Restricted storage is required.": "storage is not restricted",
@@ -1026,8 +1019,9 @@ async def execute(
         progress.step = "validating input"
         raw, settings = connections.extract(
             raw,
-            proxy_base=os.getenv("ACTOR_MCP_CONNECTOR_BASE_URL", ""),
+            proxy_base=google_connector.hosted_base(),
             run_token=getattr(cfg, "token", None),
+            hosted=True,
         )
         result, generation, guard = await _process(
             client, ports, raw, progress, cfg, settings, writer

@@ -20,7 +20,7 @@ class Settings:
 
 
 def extract(
-    raw: dict, *, proxy_base: str = "", run_token: str | None = None
+    raw: dict, *, proxy_base: str = "", run_token: str | None = None, hosted: bool = False
 ) -> tuple[dict, Settings]:
     """Always return explicit settings, even for a hosted run with no connections."""
     if not isinstance(raw, dict):
@@ -41,7 +41,9 @@ def extract(
     if "googleConnector" in clean:
         if "googleAccessToken" in secrets or "privateSheetIds" in secrets:
             raise ValueError(google_connector.INVALID)
-        proxy = google_connector.bind(clean.pop("googleConnector"), proxy_base, run_token)
+        proxy = google_connector.bind(
+            clean.pop("googleConnector"), proxy_base, run_token, hosted=hosted
+        )
     if (secrets or proxy) and clean.get("action") == "demo":
         raise ValueError("Run the demo without connection settings.")
 
