@@ -11,7 +11,7 @@ uv sync --locked --group dev
 .venv/bin/python checks/release.py
 ```
 
-The command runs all discovered tests, including new ones. A missing required case, a skip, deselection, expected failure, unexpected pass, collection error, or failing test blocks release. The baseline contains 1,361 individually named cases. These include the 54 audit tests and 223 cases for Excel files, project history, custom columns, calculated fields, joins and Sheets output. Passing a filtered selection is insufficient. Tests use fictional data, mocked service calls and temporary local files. They need no customer credentials. Keep real inputs out of fixtures and build logs.
+The command runs all discovered tests, including new ones. A missing required case, a skip, deselection, expected failure, unexpected pass, collection error, or failing test blocks release. The baseline contains 1,379 individually named cases.  18 cases cover nullable pricing metadata, conflicting platform charges and safe startup diagnostics. These include the 54 audit tests and 223 cases for Excel files, project history, custom columns, calculated fields, joins and Sheets output. Passing a filtered selection is insufficient. Tests use fictional data, mocked service calls and temporary local files. They need no customer credentials. Keep real inputs out of fixtures and build logs.
 
 To review changes to the list of tests, collect identifiers and compare them with the baseline.
 

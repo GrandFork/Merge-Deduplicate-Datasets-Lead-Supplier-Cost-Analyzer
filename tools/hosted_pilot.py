@@ -95,7 +95,13 @@ def reconcile(run: dict, expected: dict, buyer: bool) -> None:
         check(free(run.get("pricingInfo")) and not run.get("eventUsage"))
         return
     info = run["pricingInfo"]
-    check(info["pricingModel"] == "PAY_PER_EVENT" and info["isPPEPlatformUsagePaidByUser"] is False)
+    check(info["pricingModel"] == "PAY_PER_EVENT")
+    for key in (
+        "isPPEPlatformUsagePaidByUser",
+        "isPpePlatformUsagePaidByUser",
+        "is_ppe_platform_usage_paid_by_user",
+    ):
+        check(info.get(key) is None or info[key] is False)
     definitions = info["pricingPerEvent"]["actorChargeEvents"]
     usage = run["eventUsage"]
     check(definitions.keys() == RATES.keys() and usage.keys() == RATES.keys())

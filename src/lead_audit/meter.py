@@ -7,6 +7,7 @@ required in addition to the SDK result. No exception path reissues an event.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from decimal import Decimal
@@ -33,6 +34,14 @@ def _verify(condition: object) -> None:
 class RunIssue(StrEnum):
     """Only these static explanations may be shown in Console."""
 
+    MODEL = "pricing model mismatch between the Actor and run"
+    COST = "check whether platform usage is charged to the buyer"
+    EVENTS = "expected only the source-row and new-lead events"
+    PRIMARY = "expected new-lead as the primary event"
+    ONCE = "remove the one-time event setting"
+    TIERS = "unexpected tier pricing on a flat event"
+    PRICE = "event price does not match the published rate"
+    COUNTS = "Apify did not return the run's event counts"
     MISSING = "Apify did not return this run"
     RUN = "run ID mismatch"
     ACCOUNT = "run account mismatch"
@@ -78,7 +87,7 @@ def _binding(run: Any, cfg: Any) -> None:
 def _pricing(run: Any, cfg: Any) -> None:
     model = getattr(cfg.actor_pricing_info, "pricing_model", "FREE")
     if model != getattr(run.pricing_info, "pricing_model", "FREE"):
-        raise ValueError(_INVALID)
+        raise RunCheckFailed(RunIssue.MODEL)
     if model == "PAY_PER_EVENT":
         check_pricing(cfg.actor_pricing_info)
         check_pricing(run.pricing_info)
@@ -107,6 +116,21 @@ async def secure_current_run(api: Any, cfg: Any) -> None:
         await asyncio.sleep(delay)
         run = await api.get()
     _binding(run, cfg)
+    if getattr(cfg.actor_pricing_info, "pricing_model", None) == "PAY_PER_EVENT":
+        # Only identify the missing metadata source. Never log run or input values.
+        absent = [
+            source
+            for source, info in (
+                ("configuration", cfg.actor_pricing_info),
+                ("run", run.pricing_info),
+            )
+            if getattr(info, "is_ppe_platform_usage_paid_by_user", None) is None
+        ]
+        if absent:
+            logging.getLogger("apify.lead_audit").info(
+                "Optional platform usage flag absent in %s.",
+                "both" if len(absent) == 2 else absent[0],
+            )
     if run.status == "RUNNING" and run.general_access in (None, "FOLLOW_USER_SETTING"):
         _pricing(run, cfg)
         # Never infer privacy from an account default or retry a write. Require
@@ -129,23 +153,31 @@ async def secure_current_run(api: Any, cfg: Any) -> None:
 def check_pricing(info: Any) -> None:
     """Accept only the two repeatable, flat, all-inclusive events."""
     events = getattr(getattr(info, "pricing_per_event", None), "actor_charge_events", None)
-    if (
-        getattr(info, "pricing_model", None) != "PAY_PER_EVENT"
-        or getattr(info, "is_ppe_platform_usage_paid_by_user", None) is not False
-        or not isinstance(events, dict)
-        or events.keys() != _ZERO.keys()
-        or events[_LEAD].is_primary_event is not True
-        or events[_SCAN].is_primary_event
-        or any(
-            e.is_one_time_event or e.event_tiered_pricing_usd is not None for e in events.values()
-        )
+    if getattr(info, "pricing_model", None) != "PAY_PER_EVENT":
+        raise RunCheckFailed(RunIssue.MODEL)
+    # Apify's run schema makes the platform surcharge opt-in and nullable.
+    # Also reject conflicting camel-case extras retained by the pinned SDK.
+    for field in (
+        "is_ppe_platform_usage_paid_by_user",
+        "isPpePlatformUsagePaidByUser",
+        "isPPEPlatformUsagePaidByUser",
     ):
-        raise ValueError(_INVALID)
+        flag = getattr(info, field, None)
+        if flag is not False and flag is not None:
+            raise RunCheckFailed(RunIssue.COST)
+    if not isinstance(events, dict) or events.keys() != _ZERO.keys():
+        raise RunCheckFailed(RunIssue.EVENTS)
+    if events[_LEAD].is_primary_event is not True or events[_SCAN].is_primary_event:
+        raise RunCheckFailed(RunIssue.PRIMARY)
+    if any(e.is_one_time_event for e in events.values()):
+        raise RunCheckFailed(RunIssue.ONCE)
+    if any(e.event_tiered_pricing_usd is not None for e in events.values()):
+        raise RunCheckFailed(RunIssue.TIERS)
     try:
         prices = {k: Decimal(str(e.event_price_usd)) for k, e in events.items()}
         billing.check_prices(prices, synthetic=False)
     except (ArithmeticError, TypeError, ValueError):
-        raise ValueError(_INVALID) from None
+        raise RunCheckFailed(RunIssue.PRICE) from None
 
 
 class Meter:
@@ -222,6 +254,8 @@ class Meter:
         verify_run(run, self.cfg)
         self.tighten(run.options.max_total_charge_usd)
         counts = run.charged_event_counts
+        if counts is None:
+            raise RunCheckFailed(RunIssue.COUNTS)
         _verify(
             isinstance(counts, dict)
             and counts.keys() <= _ZERO.keys()
