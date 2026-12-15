@@ -1,0 +1,2 @@
+{"status":"found","workEmail":"b2b@example.test","email":"alt@example.test","linkedinUrl":"https://www.linkedin.com/in/b2b-test","companyDomain":"example.test","providerPersonId":"private"}
+{"status":"not_found","workEmail":"no@example.test"}

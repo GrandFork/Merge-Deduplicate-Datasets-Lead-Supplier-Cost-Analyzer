@@ -103,12 +103,9 @@ def ingest(db: Index, rows: Iterable[Row]) -> None:
         elif not strong:
             state, reason = "review", "REVIEW_NO_STRONG_KEY"
         if db.entity == "contact":
-            for field in ("email", "linkedin"):
-                if (
-                    field in fields
-                    and field in db.fields
-                    and not any(k.startswith(field + ":") for k in strong)
-                ):
+            # Rejected selected values must neither boost rank nor mask a usable alias.
+            for field in db.fields:
+                if field in fields and not any(k.startswith(field + ":") for k in strong):
                     del fields[field]
         score = len(fields)
         if strong and db.entity == "contact" and db.fields != DEFAULT_KEYS:
@@ -262,7 +259,12 @@ def resolve(db: Index) -> None:
     """)
     _phone_conflicts(db)
     if db.smart != "off":
-        smart.resolve(conn, db.smart)
+        smart.resolve(
+            conn,
+            db.smart,
+            check_switchboards="phone" in db.fields
+            and {"phone", "companyPhone"} <= db.lead_columns,
+        )
         guard_disk(db.path.parent)
     conn.execute("CREATE INDEX ranked ON records(gid,score DESC,supplier,digest,source,number)")
     # Preserve the original minimum-key rule for the default configuration.

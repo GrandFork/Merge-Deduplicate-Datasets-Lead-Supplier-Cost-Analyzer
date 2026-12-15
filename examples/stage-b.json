@@ -1,0 +1,25 @@
+{
+  "action": "stage",
+  "history": {
+    "scope": "daily",
+    "initialize": false
+  },
+  "datasetId": "partners",
+  "suppliers": [
+    {
+      "id": "B",
+      "spendUsd": "12",
+      "period": "2026-12-08"
+    }
+  ],
+  "batchId": "sB",
+  "group": {
+    "id": "example-daily",
+    "expected": [
+      "A",
+      "B"
+    ],
+    "firstWindow": "2026-12-08",
+    "window": "2026-12-08"
+  }
+}

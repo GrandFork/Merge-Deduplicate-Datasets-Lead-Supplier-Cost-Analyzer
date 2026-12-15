@@ -54,7 +54,7 @@ For 100,000 rows scanned and 80,000 leads delivered, the fee is $1.00 + $17.60 =
 
 **API users** — Set `"action":"preview"` to check your data without delivery charges. If you send valid data and omit `action`, the Actor defaults to `compare` and can charge for scans and deliveries. Use `{"action":"demo"}` on its own for the fictional example.
 
-For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Open **Run results** to see how many supplier rows the preview sampled, how many the filters removed and how many lack a usable match key. These counts cover up to 100 rows per source and can overlap. CRM counts appear separately. See `SUMMARY` for each source’s mapping and coverage.
+For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Open **Run results** to see how many supplier rows the preview sampled, how many the filters removed and how many lack a usable match key. These counts cover up to 100 rows per source and can overlap. CRM counts appear separately. Check each CRM source in `SUMMARY.sources` for `invalidCrmRows` and warnings about missing or incompatible keys. Preview samples up to 100 rows and may miss later fields or errors. Compare checks the full input.
 
 **Estimated scan fee** covers every supplier row, including filtered rows. **Maximum comparison fee** includes that scan plus one possible new lead per supplier row, before any budget cap. Both estimates describe a future comparison. Preview adds no billable events. If the full count is unknown, the table says **Full count needed**. It never projects the sample to the whole list.
 
@@ -68,9 +68,9 @@ Switch to **Compare suppliers or clean one source** when ready. For several list
 | `googleSheet` | Spreadsheet ID or standard Google Sheets edit link with optional `#gid=123`. Use `sheetRange` for a range like `A1:F500` that includes headings. |
 | `id` | A dataset ID or a `storeId/KEY` CSV record. Select the matching Apify resource in the appropriate read-only picker. |
 
-Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for large inputs. Pasted data remains in the Actor input. Keep that input private. For a single quick input, a supplier object containing only its ID and optional pricing details can supply the cost.
+Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for large inputs. Pasted data remains in the Actor input. Keep that input private. For a single quick input, a supplier object containing only its ID and optional pricing details can supply the cost. If you need to map columns, move the pasted data or link into **Suppliers** and put the mapping beside that input in the same source object. Clear the quick input.
 
-Use the same source formats inside `exclusions` for one-off checks. For scheduled runs or age checks, use a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. If a lead has no usable key type in common with a required exclusion list, the Actor holds it for review. Use a fresh key-value store for a time-sensitive CSV export.
+Use the same source formats inside `exclusions` for one-off checks. For scheduled runs or age checks, use a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. If a lead has no usable key type in common with a required exclusion list, the Actor holds it for review. Scheduled CRM checks default to 48 hours. Override this with a positive integer in `maxAgeHours` for that exclusion list. Manual one-off checks enforce freshness only when an age limit is set. Dataset checks use the last modification time. CSV checks use the store creation time, so use a fresh store for each timestamped CSV export.
 
 **Fixing a CSV row.** The header is row 1. A quoted cell containing a line break still belongs to one row. The status and `SUMMARY.message` identify the source and row and compare the column count with the header. For example, a five-column row with an empty third cell should read `Ava Lane,ava@example.test,,Sales Director,West`. Put double quotes around a cell that contains a comma.
 
@@ -124,7 +124,9 @@ Exact matching is automatic. By default the Actor matches contacts by email and 
 | `phone` | Opt in for direct numbers. Supply the same country code on both lists. The Actor removes common separators, requires 7–15 digits, ignores a number marked as the company phone and holds conflicting names linked solely by phone. |
 | `customId` | Opt in only for shared identifiers across lists. Case and leading zeroes matter. The Actor detects customId, externalId and crmId. Use `"mapping":{"customId":"Client"}` for another header. |
 
-**Smart matching is optional.** The Actor looks for pairs of otherwise separate contacts with a mapped business domain in common, matching initials and multi-part names at most one edit apart after normalization. Each contact needs a usable selected key. Names alone never qualify. This is a rule-based check and can make mistakes.
+A rejected value in a selected contact key cannot replace a valid value supplied for that lead. If you use provider status codes, map `status` explicitly to accept only `found` records. Without a preset, the Actor recognizes provider exports with work email, LinkedIn URL and company domain columns when the nonblank status values are `found` or `not_found`. Use the `generic` preset and leave `status` unmapped for ordinary CRM lifecycle labels.
+
+**Smart matching is optional.** The Actor looks for pairs of otherwise separate contacts with a mapped business domain in common, matching initials and multi-part names at most one edit apart after normalization. The normalized name needs at least seven characters including spaces. First and last parts need at least two letters each. Automatic merging requires a matching normalized job title of at least three characters. Each contact needs a usable selected key. Names alone never qualify. This is a rule-based check and can make mistakes.
 
 | `smartMatching` | Result |
 | --- | --- |
@@ -145,7 +147,7 @@ Each of up to 50 `filters` has a `field`, `op` and, where needed, `value`. Use m
 | `in`, `notIn` | An array of 1–100 choices. |
 | `empty`, `notEmpty` | Omit `value`. |
 
-`preserveCustomFields` defaults to true. Clean leads retain unmapped fields grouped by supplier under `customFields`. Each entry records `sourceId`, the data row and the original `fields` object. This keeps both suppliers' values even when they disagree. Look at `conflicts` and `fieldSources` for differences and origins. Set `preserveCustomFields` to false to omit those extra fields.
+`preserveCustomFields` defaults to true. Clean leads retain unmapped fields grouped by supplier under `customFields`. Each entry records `sourceId`, the data row and the original `fields` object. This keeps both suppliers' values even when they disagree. Look at `conflicts` and `fieldSources` for differences and origins. Set `preserveCustomFields` to false to omit those extra fields. Repeated wide rows can create one merged lead above the 4 MB record limit, even when the input fits. Disable custom fields or reduce large columns before starting that comparison. Scan fees can still apply if output is too large.
 
 ## Connect Google Sheets or a results webhook
 
@@ -196,6 +198,6 @@ Delivery history and daily groups are unavailable in this release. Each comparis
 
 ## If a run stops early
 
-A failed or interrupted run can contain partial results and charges. If you see `HELD`, a missing summary or mismatched counts, pause any scheduled retries. Keep the original run and check your charges before starting again.
+A failed or interrupted run can contain partial results and charges. On a held run, `delivered` is zero because the output is on hold. `verifiedDatasetRows` counts rows already read back successfully. Compare `confirmedCharges` and Apify event counts before deciding how to proceed. If you see `HELD`, a missing summary or mismatched counts, pause any scheduled retries. Keep the original run and check your charges before starting again.
 
 For help, send your run ID and a description of the problem through a private support channel. Leave out contact data, spreadsheet links, passwords and access tokens.

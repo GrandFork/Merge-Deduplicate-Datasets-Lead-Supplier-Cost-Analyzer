@@ -17,7 +17,7 @@ from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 
 from .contracts import ColumnMappingError, Row, Snapshot, Spec
-from .identity import keys, match_fields
+from .identity import domain, keys, match_fields
 from .presets import _normalized, detect
 from .rules import filter_reason
 
@@ -200,6 +200,17 @@ class _Scan:
         self.count = 0
         self.headers: list[str] = []
         self._bytes = 0
+        self._has_result = False
+        self._other_status = False
+
+    def _observe_status(self, value: object) -> None:
+        """Auto-map only unambiguous provider outcomes. A generic preset opts out."""
+        if value is None or not str(value).strip():
+            return
+        if str(value).strip().casefold() in ("found", "not_found"):
+            self._has_result = True
+        else:
+            self._other_status = True
 
     def _lines(self, handle: BinaryIO) -> Iterator[str]:
         first = True
@@ -221,16 +232,25 @@ class _Scan:
                 if "/" in self.source.source_id:
                     reader = _table_rows(lines, self.input_path or "CSV", stored=True)
                     self.headers = next(reader, [])
+                    status = next((h for h in self.headers if _normalized(h) == "status"), None)
                     self._bytes = 0
                     for fields in itertools.islice(reader, limit):
                         self.count += 1
                         self._bytes = 0
                         record = dict(zip(self.headers, fields))
+                        if status:
+                            self._observe_status(record.get(status))
                         yield record, record
                 else:
                     names: set[str] = set()
+                    status = None
                     for line in itertools.islice(lines, limit):
+                        before = len(names)
                         record, original = _json_row(line, names, self.containers)
+                        if status is None and len(names) != before:
+                            status = next((h for h in record if _normalized(h) == "status"), None)
+                        if status:
+                            self._observe_status(record.get(status))
                         if len(names) + len(self.containers) > 4096:
                             raise ValueError("Reduce the number of distinct source columns.")
                         self.count += 1
@@ -265,6 +285,7 @@ class _Scan:
             ref.get("preset"),
             infer_custom_id="customId" in self.identity,
             source_path=self.input_path,
+            provider_results=self._has_result and not self._other_status,
         )
 
 
@@ -450,28 +471,70 @@ async def preview(
 
     details = []
     total: int | None = 0
+    # _selected visits suppliers before CRM lists. A merged contact may get
+    # a key from another supplier, so compare key types across all samples.
+    supplier_types: set[str] = set()
+    check_domain = spec.entity != "company" and any(
+        ref.get("type") == "company" for ref in spec.exclusions
+    )
     try:
         inputs = _selected(spec, resources, now)
         for source in inputs:
             scan = _Scan(source, spec)
             for _ in scan.rows(_SAMPLE):
                 pass
-            mapping = scan.mapping()
+            try:
+                mapping = scan.mapping()
+            except ColumnMappingError as exc:
+                if "/" not in source.source_id and scan.count == _SAMPLE:
+                    raise ColumnMappingError(
+                        f"{scan.input_path} preview",
+                        f"checked a sample of {_SAMPLE} rows. A later field may be absent here. "
+                        + exc.log_message,
+                    ) from None
+                raise
             coverage = dict.fromkeys(mapping, 0)
-            missing = filtered = 0
+            missing = filtered = invalid_crm = first_invalid = 0
+            crm_types: set[str] = set()
             kind = source.ref.get("type", spec.entity) if not source.supplier else spec.entity
             # Re-read only these same local rows to keep even very wide samples bounded.
             for number, (record, _) in enumerate(_Scan(source, spec).rows(_SAMPLE), 1):
                 values = _mapped(record, mapping)
                 for name, value in values.items():
                     coverage[name] += bool(value.strip())
-                if source.supplier and filter_reason(spec.raw, record, mapping):
-                    filtered += 1
-                if not keys(Row(source.source_id, number, values, source.supplier), kind, spec.raw):
+                row = Row(source.source_id, number, values, source.supplier)
+                strong = keys(row, kind, spec.raw)
+                if not strong:
                     missing += 1
+                if source.supplier:
+                    if filter_reason(spec.raw, record, mapping):
+                        filtered += 1
+                    elif strong:
+                        supplier_types.update(key.partition(":")[0] for key in strong)
+                        if check_domain and domain(values.get("domain", "")):
+                            supplier_types.add("domain")
+                else:
+                    # Match eligibility.load_exclusions. A valid key cannot
+                    # compensate for another populated, unusable selected key.
+                    populated = sum(bool(values.get(k, "").strip()) for k in scan.identity)
+                    if not strong or len(strong) != populated:
+                        invalid_crm += 1
+                        first_invalid = first_invalid or number
+                    else:
+                        crm_types.update(key.partition(":")[0] for key in strong)
             warnings = []
-            if missing:
+            if invalid_crm:
+                warnings.append(
+                    "The CRM sample contains missing or invalid match keys. "
+                    f"Start with data row {first_invalid} and correct the list before comparing."
+                )
+            elif missing:
                 warnings.append("Some sampled rows lack a usable key.")
+            if crm_types and supplier_types and crm_types.isdisjoint(supplier_types):
+                warnings.append(
+                    "This CRM sample shares no usable match key type with the sampled supplier "
+                    "rows that passed filters. Check mappings or leads may be held for review."
+                )
             if source.supplier and _mixed(spec, mapping):
                 warnings.append("Check entity and field mappings before confirming the comparison.")
             if source.supplier and spec.raw.get("filters"):
@@ -498,6 +561,7 @@ async def preview(
                     "sampledRows": scan.count,
                     "coverage": coverage,
                     "missingKeyRows": missing,
+                    **({"invalidCrmRows": invalid_crm} if not source.supplier else {}),
                     "filteredRows": filtered,
                     "warnings": warnings,
                 }

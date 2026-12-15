@@ -49,6 +49,7 @@ class _Progress:
     step: str = "starting the Actor"
     summary_attempted: bool = False
     overview_warning: str = ""
+    verified_dataset_rows: int = 0
 
     def failure(self, exc: Exception) -> str:
         if isinstance(exc, RunCheckFailed):
@@ -84,6 +85,19 @@ class _Progress:
                 "Nonempty output held for reconciliation.": "output already contains rows",
                 "Unconfirmed append. Hold this run.": "unexpected dataset contents",
                 "Dataset counts did not settle.": "row count still unconfirmed",
+                "Input dataset counts did not settle.": "wait for the source dataset to finish updating",
+                "Run the demo on its own with the default options.": "clear other inputs or switch from demo to Preview",
+                "Use one quick source or assign each source inside its supplier.": "use one source or move each list into Suppliers",
+                "Choose exactly one source. Use sheetRange with googleSheet only.": "use one source at a time and specify a range only with Google Sheets",
+                "Required CRM input unavailable, malformed or ambiguous. Check mappings and permissions.": "check CRM access, mappings and every populated match key",
+                "Required CRM input is ambiguous. Check its identity mappings.": "resolve conflicting CRM identifiers",
+                "A required exclusion list is empty. Verify it or set allowEmpty.": "required CRM list is empty, check the selected export",
+                "Required CRM list is empty. Check the source or allow a known empty list.": "required CRM list is empty, check the selected export",
+                "A required exclusion list is stale. Select a fresh export.": "select a fresher CRM export or check maxAgeHours",
+                "Select a timestamped CRM resource for freshness checks.": "select a timestamped CRM export in Apify storage",
+                "A merged lead exceeds the single-record byte limit.": "reduce custom fields or turn off Preserve original custom fields, then check scan charges",
+                "Select a readable dataset.": "check the dataset ID and READ access",
+                "Select a readable CSV store.": "check the CSV store ID and READ access",
                 "Record write unconfirmed.": "record write unconfirmed",
                 "History identity mismatch.": "check the owner and private storage names",
                 "History binding mismatch.": "history store and queue do not match",
@@ -242,16 +256,27 @@ async def download_dataset(
     ports: Ports | None = None,
     expected_id: str | None = None,
 ) -> _Version:
-    meta = await dataset.get()
-    if meta is None:
-        raise ValueError("Select a readable dataset.")
-    version = _Version.capture(dataset, meta, ports, expected_id, meta.item_count)
-    if upstream_run is not None:
-        _check(
-            meta.act_run_id == upstream_run
-            and (upstream_actor is None or meta.act_id == upstream_actor),
-            "Dataset does not belong to this run.",
-        )
+    # Apify's itemCount and the list endpoint total can lag together. Probe
+    # the first row outside the advertised range, even for an empty dataset.
+    # No rows are consumed or charged until a stable length is available.
+    for delay in (0, 0.25, 0.5, 1, 2, 2):
+        if delay:
+            await asyncio.sleep(delay)
+        meta = await dataset.get()
+        if meta is None:
+            raise ValueError("Select a readable dataset.")
+        version = _Version.capture(dataset, meta, ports, expected_id, meta.item_count)
+        if upstream_run is not None:
+            _check(
+                meta.act_run_id == upstream_run
+                and (upstream_actor is None or meta.act_id == upstream_actor),
+                "Dataset does not belong to this run.",
+            )
+        tail = await dataset.list_items(offset=meta.item_count, limit=1, clean=False, desc=False)
+        if tail.offset == tail.total == meta.item_count and tail.count == 0 and not tail.items:
+            break
+    else:
+        raise ValueError("Input dataset counts did not settle.")
     limit = min(meta.item_count, 100) if preview else meta.item_count
     with path.open("wb") as out:
         for offset in range(0, limit, 2000):
@@ -442,6 +467,7 @@ async def publish_rows(
         await dataset.push_items(body)
         progress.step = "verifying the saved leads"
         await _verify_append(dataset, offset, body, final=offset + n == expected)
+        progress.verified_dataset_rows = offset + n
         if meter:
             progress.step = "confirming delivery charges"
             await meter.delivered(offset, n, fingerprint)
@@ -1096,6 +1122,7 @@ async def execute(
                         {
                             "status": "HELD",
                             "delivered": 0,
+                            "verifiedDatasetRows": progress.verified_dataset_rows,
                             "runId": ports.run_id,
                             "message": progress.failure(exc),
                             **(ports.meter.evidence() if ports.meter else {}),

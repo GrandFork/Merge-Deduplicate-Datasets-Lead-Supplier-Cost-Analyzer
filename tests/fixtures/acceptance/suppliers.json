@@ -1,0 +1,16 @@
+{
+  "A": [
+    {"name":"Ada", "email":"ada@example.test"},
+    {"name":"Ada", "email":"Ada@Example.test"},
+    {"name":"Ben", "email":"ben@example.test","title":"Engineer"},
+    {"name":"Cal", "email":"cal@example.test"},
+    {"name":"Kim", "email":"kim@example.test"},
+    {"name":"Pat", "email":"pat@example.test"}
+  ],
+  "B": [
+    {"name":"Ben", "email":"ben@example.test","phone":"999"},
+    {"name":"Dana", "email":"dana@example.test"},
+    {"name":"Kim", "email":"kim@example.test"},
+    {"email":"sales@example.test"}
+  ]
+}

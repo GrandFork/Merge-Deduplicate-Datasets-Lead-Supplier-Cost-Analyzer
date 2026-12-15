@@ -1,0 +1,47 @@
+{
+  "action": "preview",
+  "entity": "contact",
+  "sourceDatasets": [
+    "agency"
+  ],
+  "sourceStores": [
+    "samples"
+  ],
+  "suppliers": [
+    {
+      "id": "A",
+      "label": "Supplier A",
+      "sources": [
+        {
+          "id": "agency"
+        }
+      ],
+      "period": "2026-12",
+      "spendUsd": "10"
+    },
+    {
+      "id": "B",
+      "label": "Supplier B",
+      "sources": [
+        {
+          "id": "samples/LEADS.csv"
+        }
+      ],
+      "period": "2026-12",
+      "spendUsd": "12"
+    }
+  ],
+  "crmDatasets": [
+    "known"
+  ],
+  "exclusions": [
+    {
+      "id": "known",
+      "type": "contact",
+      "maxAgeHours": 48
+    }
+  ],
+  "history": {
+    "scope": "acquisition"
+  }
+}

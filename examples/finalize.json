@@ -1,0 +1,15 @@
+{
+  "action": "finalize",
+  "history": {
+    "scope": "daily"
+  },
+  "group": {
+    "id": "example-daily",
+    "expected": [
+      "A",
+      "B"
+    ],
+    "firstWindow": "2026-12-08",
+    "window": "2026-12-08"
+  }
+}

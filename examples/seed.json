@@ -1,0 +1,9 @@
+{
+  "action": "compare",
+  "datasetId": "first",
+  "history": {
+    "scope": "acquisition",
+    "initialize": true
+  },
+  "batchId": "prior"
+}

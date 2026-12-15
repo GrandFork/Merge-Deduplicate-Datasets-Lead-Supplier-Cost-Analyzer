@@ -81,6 +81,7 @@ def detect(
     *,
     infer_custom_id: bool = True,
     source_path: str = "",
+    provider_results: bool = False,
 ) -> dict[str, str]:
     """Return canonical field -> original column. Never infer an email preference."""
     if preset is not None and preset not in PRESETS:
@@ -110,7 +111,8 @@ def detect(
     if preset == "harvestapi" and "linkedinurl" not in columns:
         choices["linkedin"] = "publicidentifier"
     # An ordinary CRM status does not have the provider-specific meaning of "found".
-    if {"workemail", "linkedinurl", "companydomain"} <= columns.keys():
+    signature = {"workemail", "linkedinurl", "companydomain"}
+    if preset is None and signature <= columns.keys() and provider_results:
         choices["status"] = "status"
     for field, alias in choices.items():
         if field not in mapping and alias in columns and columns[alias] not in used:
@@ -124,7 +126,12 @@ def detect(
         if len(candidates) > 1:
             raise ColumnMappingError(
                 f"Ambiguous {field} columns.",
-                f"Set {path}.{field} to the exact header you want.",
+                f"Set {path}.{field} to the exact header you want."
+                + (
+                    " For quick input, move the list and its mapping together into Suppliers."
+                    if source_path.startswith("suppliers[")
+                    else ""
+                ),
             )
         if candidates:
             mapping[field] = candidates[0]

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from itertools import chain, combinations, groupby, islice
 from operator import itemgetter
 
-from .identity import placeholder
+from .identity import phone, placeholder
 
 # Limit the number of distinct profiles compared within each company/initials
 # block. Oversized blocks stay on hold instead of producing a quadratic report.
@@ -88,7 +88,7 @@ def _candidates(conn: sqlite3.Connection) -> None:
                 )
 
 
-def resolve(conn: sqlite3.Connection, mode: str) -> None:
+def resolve(conn: sqlite3.Connection, mode: str, *, check_switchboards: bool = True) -> None:
     """Only disjoint, unambiguous pairs can affect exact group membership."""
     conn.executescript("""
         CREATE TEMP TABLE suggestions (
@@ -108,6 +108,18 @@ def resolve(conn: sqlite3.Connection, mode: str) -> None:
             SELECT gid,MIN(peer),COUNT(*),MIN(strong) FROM suggestions GROUP BY gid;
         INSERT OR REPLACE INTO choices(gid,n) SELECT gid,2 FROM crowded;
     """)
+    if check_switchboards:
+        # A peer's direct number may be marked as a switchboard on any copy,
+        # including a partial record that did not provide the name or domain.
+        conn.create_function("direct_phone", 1, phone, deterministic=True)
+        conn.execute("""INSERT OR IGNORE INTO inconsistent(gid)
+            SELECT r.gid FROM records r
+            JOIN choices c ON c.gid=r.gid
+            JOIN aliases a ON a.gid=c.peer AND a.kind='phone'
+            JOIN payload p ON p.rid=r.rid
+            WHERE r.gid IS NOT NULL AND c.n=1
+              AND a.key='phone:' || direct_phone(
+                  COALESCE(json_extract(p.body,'$.companyPhone'),''))""")
     # Two exact groups cannot share a key. If both have the same key type,
     # their values must disagree. A conflict in either group rules out merging.
     conn.execute(

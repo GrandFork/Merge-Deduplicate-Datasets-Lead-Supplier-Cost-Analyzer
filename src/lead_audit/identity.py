@@ -138,6 +138,7 @@ def email(value: str) -> str:
         or local.endswith(".")
         or ".." in local
         or _fold(local.partition("+")[0]) in _ROLE
+        or ("/" in local and placeholder(local.partition("+")[0]))
         or domain.endswith(".")
     ):
         return ""

@@ -120,8 +120,8 @@
             "isSecret": true
         },
         "datasetId": {
-            "title": "Single source or upstream dataset",
-            "description": "Choose one dataset to clean immediately or connect a successful upstream run.",
+            "title": "Single source dataset",
+            "description": "Choose an existing, completed dataset that Apify lets you read.",
             "type": "string",
             "editor": "resourcePicker",
             "resourceType": "dataset",
@@ -263,7 +263,7 @@
                                         "status": {
                                             "type": "string",
                                             "title": "Status",
-                                            "description": "Column containing the source record status."
+                                            "description": "Use only for a provider result field where found identifies usable records. Leave ordinary CRM status unmapped."
                                         },
                                         "customId": {
                                             "type": "string",
@@ -401,7 +401,7 @@
                             "status": {
                                 "type": "string",
                                 "title": "Status",
-                                "description": "Column containing the source record status."
+                                "description": "Use only for a provider result field where found identifies usable records. Leave ordinary CRM status unmapped."
                             },
                             "customId": {
                                 "type": "string",
@@ -418,7 +418,7 @@
                     "maxAgeHours": {
                         "type": "integer",
                         "title": "Maximum age",
-                        "description": "Maximum age of the exclusion list in hours."
+                        "description": "Maximum age in hours. Scheduled runs default to 48 hours."
                     },
                     "allowEmpty": {
                         "type": "boolean",
@@ -711,7 +711,7 @@
         "payload": {
             "type": "object",
             "title": "Integration event",
-            "description": "Apify supplies this event for an upstream run.",
+            "description": "Unavailable in this release. Omit this field.",
             "editor": "hidden"
         },
         "upstreamRunId": {

@@ -208,6 +208,14 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
     demo = raw.get("action") == "demo"
     settings = _demo(raw) if demo else deepcopy(raw)
     inputs = _references(settings, ports)
+    # Apply the same default as upstream runs, including storage-only inputs.
+    # The demo CRM is generated locally from fictional data on each run.
+    if not demo and any(
+        os.getenv(name, "").upper() in {"SCHEDULE", "SCHEDULER"}
+        for name in ("APIFY_META_ORIGIN", "APIFY_ACTOR_RUN_ORIGIN")
+    ):
+        for ref in settings.get("exclusions", []):
+            ref.setdefault("maxAgeHours", 48)
     if (
         connections
         and connections.google_proxy
@@ -218,12 +226,8 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
         return settings
 
     spec = parse_spec(settings)
-    scheduled = any(
-        os.getenv(name, "").upper() in {"SCHEDULE", "SCHEDULER"}
-        for name in ("APIFY_META_ORIGIN", "APIFY_ACTOR_RUN_ORIGIN")
-    )
     for ref in spec.exclusions:
-        if ref["id"] in inputs and ("maxAgeHours" in ref or scheduled and not demo):
+        if ref["id"] in inputs and "maxAgeHours" in ref:
             raise ValueError("Select a timestamped CRM resource for freshness checks.")
     ports.root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for key, data in inputs.items():

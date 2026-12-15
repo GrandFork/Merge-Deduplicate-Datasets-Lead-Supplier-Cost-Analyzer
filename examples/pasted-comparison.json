@@ -1,0 +1,49 @@
+{
+  "action": "compare",
+  "matchBy": [
+    "customId",
+    "email",
+    "linkedin",
+    "phone"
+  ],
+  "smartMatching": "review",
+  "filters": [
+    {
+      "field": "region",
+      "op": "in",
+      "value": [
+        "East",
+        "West"
+      ]
+    }
+  ],
+  "filterMode": "all",
+  "suppliers": [
+    {
+      "id": "A",
+      "spendUsd": "12",
+      "sources": [
+        {
+          "csvText": "Client,name,email,region\n001,Ava Lane,ava@example.test,West\n002,Bea Lake,bea@example.test,East\n",
+          "mapping": {
+            "customId": "Client"
+          }
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "spendUsd": "9",
+      "sources": [
+        {
+          "excelText": "customId\tname\tphone\tregion\n001\tAva Lane\t+12025550101\tWest\n003\tNia Shah\t+12025550103\tEast\n"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "csvText": "customId\n002\n"
+    }
+  ]
+}
