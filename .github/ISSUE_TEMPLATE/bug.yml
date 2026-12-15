@@ -1,0 +1,54 @@
+name: Report a bug
+description: Show an unexpected result using the demo or a small fictional example.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** Leave out customer data, run IDs, links, credentials, screenshots and raw logs.
+
+        For a possible data leak, use **Security and quality → Report a vulnerability**. For a charge on your account, [contact Apify support](https://apify.com/contact).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem appear?
+      options:
+        - Demo or preview
+        - Input or column mapping
+        - Matching, CRM exclusions or delivery history
+        - Supplier costs or overlap
+        - Dataset, CSV or Excel report
+        - Google Sheets or webhook
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Actor build or Git commit
+      description: If available, copy the build number from the run overview. Leave the run ID private.
+      placeholder: e.g. 0.0.25
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the action, source format and relevant settings. Use fictional rows only.
+      placeholder: |
+        1. Compare two CSVs with one shared contact, alex@example.test.
+        2. Match by email and open Supplier coverage.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: A count, column name or short description of the error is enough.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I checked the title and report for private information and removed it.
+          required: true

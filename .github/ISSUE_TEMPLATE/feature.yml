@@ -1,0 +1,23 @@
+name: Suggest a feature
+description: Describe a workflow and the result that would make it easier.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This request is public.** Use fictional examples only. Keep customer data, run IDs, links, screenshots and credentials out of the title and description.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      placeholder: I review ten suppliers every week and sort their costs by hand before deciding which lists to renew.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a useful result look like?
+      description: Mention the input or output you would change and how you would use it.
+      placeholder: In the Suppliers worksheet, rank suppliers by cost per exclusive lead and put those with no exclusive leads last.
+    validations:
+      required: true
