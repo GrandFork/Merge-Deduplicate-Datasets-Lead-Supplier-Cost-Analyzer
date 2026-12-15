@@ -91,7 +91,7 @@ class _Progress:
                 "History storage is not empty.": "unverified existing history",
                 "State is incomplete. Review the last writer.": "incomplete history",
                 "Writer active or interrupted. Inspect the claim.": "writer already claimed",
-                "State ownership uncertain.": "could not verify the history writer",
+                "State ownership uncertain.": "could not verify the active writer",
             }.get(exc.args[0], reason)
         return f"Delivery held while {self.step} ({reason}). Do not reuse this run's output."
 
@@ -178,7 +178,6 @@ def normalize_event(raw: dict, actor_id: str) -> dict:
 class _Version:
     resource: Dataset | Store
     id: str
-    owner: str
     actor: str | None
     run: str | None
     name: str | None
@@ -195,18 +194,15 @@ class _Version:
         expected_id: str | None,
         count: int | None = None,
     ) -> _Version:
-        """Check authorization before the first page or CSV byte is requested."""
+        """The scoped Apify client authorizes reads. Pin the actual source and version."""
         name = getattr(meta, "name", None)
         _check(
-            meta.user_id
-            and meta.general_access == "RESTRICTED"
-            and (expected_id is None or meta.id == expected_id)
+            (expected_id is None or meta.id == expected_id)
             and not (name or "").startswith("lead-audit-private-")
         )
         if ports is not None:
             _check(
-                meta.user_id == ports.account
-                and meta.act_run_id != ports.run_id
+                meta.act_run_id != ports.run_id
                 # A prior clean dataset can be selected. The Actor's stores
                 # hold run inputs, billing journals and private history.
                 and (count is not None or meta.act_id != ports.actor_id)
@@ -214,7 +210,6 @@ class _Version:
         return cls(
             resource,
             meta.id,
-            meta.user_id,
             meta.act_id,
             meta.act_run_id,
             name,
@@ -228,8 +223,6 @@ class _Version:
         _check(
             latest
             and latest.id == self.id
-            and latest.user_id == self.owner
-            and latest.general_access == "RESTRICTED"
             and latest.act_id == self.actor
             and latest.act_run_id == self.run
             and getattr(latest, "name", None) == self.name
@@ -633,30 +626,33 @@ class Generation:
         await _put(self.store, "HEAD", {**head, "ready": True})
 
 
+def _run_target(item: Any, ports: Ports, expected_id: str) -> None:
+    _check(
+        item
+        and item.id == expected_id
+        and item.user_id == ports.account
+        and item.act_id == ports.actor_id
+        and item.act_run_id == ports.run_id,
+        "Use only restricted storage created by this Actor.",
+    )
+
+
 async def _secure_run(
-    resource: Dataset | Store | Queue, ports: Ports, expected_id: str | None = None
+    resource: Dataset | Store | Queue,
+    ports: Ports,
+    expected_id: str,
+    *,
+    initialize: bool = True,
 ) -> None:
+    """Bind a write target to the live run. Only startup can restrict an inherited target."""
+
     meta = await resource.get()
-    if meta is None:
-        raise ValueError("Restricted storage is required.")
-    target = expected_id if expected_id is not None else meta.id
-
-    def owned(item: Any) -> None:
-        _check(
-            item
-            and item.id == target
-            and item.user_id == ports.account
-            and item.act_id == ports.actor_id
-            and item.act_run_id == ports.run_id,
-            "Use only restricted storage created by this Actor.",
-        )
-
-    owned(meta)
-    if meta.general_access != "RESTRICTED":
+    _run_target(meta, ports, expected_id)
+    if initialize and meta is not None and meta.general_access != "RESTRICTED":
         await resource.update(general_access="RESTRICTED")
-    latest = await resource.get()
-    owned(latest)
-    _check(latest and latest.general_access == "RESTRICTED", "Restricted storage is required.")
+        meta = await resource.get()
+        _run_target(meta, ports, expected_id)
+    _check(meta and meta.general_access == "RESTRICTED", "Restricted storage is required.")
 
 
 async def _empty_history(store: Store, queue: Queue) -> None:
@@ -761,6 +757,7 @@ async def _publish(
     store: Store,
     generation: Generation | None,
     *,
+    dataset_id: str,
     guard: Guard,
     progress: _Progress | None = None,
 ) -> None:
@@ -770,6 +767,10 @@ async def _publish(
         await guard()
         end = result["delivered"]
         current = await dataset.get()
+        _run_target(current, ports, dataset_id)
+        _check(
+            current and current.general_access == "RESTRICTED", "Restricted storage is required."
+        )
         tail = await dataset.list_items(offset=end, limit=1, clean=False, desc=False)
         _check(
             current
@@ -1039,20 +1040,9 @@ async def execute(
         "Existing publication requires reconciliation.",
     )
 
-    async def owner(resource: Any, expected: str) -> None:
-        meta = await resource.get()
-        _check(
-            meta
-            and meta.id == expected
-            and meta.user_id == ports.account
-            and meta.act_id == ports.actor_id
-            and meta.act_run_id == ports.run_id
-            and meta.general_access == "RESTRICTED",
-            "State ownership uncertain.",
-        )
-
     async def writer() -> None:
-        await asyncio.gather(*(owner(obj, key) for obj, key in bindings))
+        # Run storage is bound at startup. Check the writer claim here
+        # before each batch and report. Writes still verify output privacy.
         claim = await queue.get_request(lock.request_id)
         _check(
             claim and claim.unique_key == "single-writer" and claim.payload == nonce,
@@ -1077,15 +1067,28 @@ async def execute(
         result, generation, guard = await _process(
             client, ports, raw, progress, cfg, settings, writer
         )
-        await _publish(ports, result, dataset, store, generation, progress=progress, guard=guard)
+        # Scanning may outlive a run migration. Validate the output destinations
+        # once before publication.
+        await asyncio.gather(
+            *(_secure_run(obj, ports, key, initialize=False) for obj, key in bindings)
+        )
+        await _publish(
+            ports,
+            result,
+            dataset,
+            store,
+            generation,
+            dataset_id=cfg.default_dataset_id,
+            progress=progress,
+            guard=guard,
+        )
     except Exception as exc:
         if not progress.summary_attempted:
             # Fail closed even when a remote append was only partially observed.
             # Do not turn an error reporting failure into a new delivery attempt.
             with suppress(Exception):
-                await owner(store, cfg.default_key_value_store_id)
-                claim = await queue.get_request(lock.request_id)
-                _check(claim and claim.unique_key == "single-writer" and claim.payload == nonce)
+                await _secure_run(store, ports, cfg.default_key_value_store_id, initialize=False)
+                await writer()
                 if await _read(store, "SUMMARY") is None:
                     await _put(
                         store,
@@ -1124,7 +1127,7 @@ async def execute(
         )
         if receipt:
             with suppress(Exception):
-                await owner(store, cfg.default_key_value_store_id)
+                await _secure_run(store, ports, cfg.default_key_value_store_id, initialize=False)
                 await _put(store, "WEBHOOK", receipt)
 
     # A display issue must never invalidate a verified delivery or trigger a repost.

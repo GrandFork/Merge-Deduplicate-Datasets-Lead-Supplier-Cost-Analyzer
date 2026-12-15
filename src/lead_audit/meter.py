@@ -229,7 +229,7 @@ class Meter:
         )
         return {**_ZERO, **counts}
 
-    async def _owner(self) -> None:
+    async def _check_journal(self) -> None:
         meta = await self.store.get()
         _verify(
             meta
@@ -243,7 +243,6 @@ class Meter:
     async def reconcile(self) -> None:
         _verify(not self._uncertain)
         self._uncertain = True
-        await self._owner()
         self._observed = await self._totals()
         _verify(self._observed == self._confirmed)
         self._uncertain = False
@@ -255,7 +254,7 @@ class Meter:
 
     async def _write(self, record: dict, phase: str, previous: str | None) -> None:
         key = f"BILLING-{record['event']}-{record['offset']}"
-        await self._owner()
+        await self._check_journal()
         prior = await self.store.get_record(key)
         if previous is None:
             _verify(prior is None)

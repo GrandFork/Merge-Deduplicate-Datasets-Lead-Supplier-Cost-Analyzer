@@ -190,6 +190,7 @@ Delivery history and daily groups are unavailable in this release. Each comparis
 
 ## Keeping your lists private
 
+- Apify controls read access to the datasets and key-value stores you select. You can use shared inputs when Apify grants access. The Actor leaves source sharing settings unchanged and requires restricted run outputs.
 - Give the Actor read access only to the sources you need. Keep saved inputs, tasks and results private. Pasted data stays in your run input.
 - Delete saved inputs, outputs and downloaded copies when you no longer need them. Disconnect Google Sheets and remove webhook access when you stop using those connections.
 
