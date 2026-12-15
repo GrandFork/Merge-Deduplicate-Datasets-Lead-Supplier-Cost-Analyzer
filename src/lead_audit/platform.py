@@ -865,19 +865,60 @@ def _banner(result: dict) -> str:
     return f"Lead comparison · {status}"
 
 
+def _display_usd(amount: str, *, event_fee: bool = False) -> str:
+    """Distinguish free runs from fractional-cent fees without rounding the receipt."""
+    value = Decimal(amount)
+    if value == 0:
+        return "$0.00"
+    if value.copy_abs() < Decimal("0.000001"):
+        return "<$0.000001"
+    if event_fee or value.copy_abs() < Decimal("0.01"):
+        return f"${value:,.6f}"
+    return f"${value:,.2f}"
+
+
 def _totals(result: dict) -> list[dict[str, str]]:
     """A narrow, aggregate-only table. Never copy input rows or links into it."""
     values = {"Status": str(result["status"])}
     if result["status"] == "COMPLETE":
         counts = result["dispositions"]
+        scanned, delivered = result["scanned"], result["delivered"]
         values.update(
             {
-                "Leads delivered": str(result["delivered"]),
-                "Rows scanned": str(result["scanned"]),
-                "Duplicates within suppliers": str(counts["duplicateWithin"]),
-                "Duplicates across suppliers": str(counts["duplicateAcross"]),
-                "Held for review": str(counts["review"]),
-                "Shared leads": str(result["shared"]),
+                "Leads delivered": f"{delivered:,}",
+                "Rows scanned": f"{scanned:,}",
+                "Delivery rate": f"{delivered / scanned:.2%}" if scanned else "No rows scanned",
+            }
+        )
+        if len(result["suppliers"]) > 1:
+            values["Exclusive leads"] = f"{delivered - result['shared']:,}"
+        values["Shared leads"] = f"{result['shared']:,}"
+        if result.get("combinedSpendUsd") is not None:
+            values["Supplier spend"] = _display_usd(result["combinedSpendUsd"])
+        if result.get("combinedCostPerLeadUsd") is not None:
+            values["Cost per lead"] = _display_usd(result["combinedCostPerLeadUsd"])
+        else:
+            values["Cost per lead"] = {
+                "MISSING_SPEND": "Missing supplier spend",
+                "ZERO_DENOMINATOR": "No leads delivered",
+                "INCOMPATIBLE_SCOPE": "Different markets",
+                "INCOMPATIBLE_PERIOD": "Different periods",
+            }.get(result.get("combinedCostReason") or "", "Unavailable")
+        if result.get("demo"):
+            label = "Actor fee (demo)"
+        elif result["simulated"]:
+            label = "Simulated Actor fee"
+        else:
+            label = "Actor fee this run"
+        values[label] = _display_usd(result["charges"]["totalUsd"], event_fee=True)
+        if result.get("action") == "finalize":
+            label = "Simulated group fee" if result["simulated"] else "Group fee incl. stages"
+            values[label] = _display_usd(result["combinedCharges"]["totalUsd"], event_fee=True)
+        values.update(
+            {
+                "Duplicates within suppliers": f"{counts['duplicateWithin']:,}",
+                "Duplicates across suppliers": f"{counts['duplicateAcross']:,}",
+                "Held for review": f"{counts['review']:,}",
             }
         )
         for field, label in (
@@ -885,18 +926,16 @@ def _totals(result: dict) -> list[dict[str, str]]:
             ("history", "Previously delivered"),
             ("unusable", "Unusable"),
             ("diagnostic", "Diagnostic rows"),
+            ("filtered", "Filtered out"),
         ):
-            if counts[field]:
-                values[label] = str(counts[field])
-        if counts.get("filtered"):
-            values["Filtered out"] = str(counts["filtered"])
-        if result.get("combinedSpendUsd") is not None:
-            values["Supplier spend"] = f"${Decimal(result['combinedSpendUsd']):,.2f}"
-        if result.get("combinedCostPerLeadUsd") is not None:
-            values["Cost per lead"] = f"${Decimal(result['combinedCostPerLeadUsd']):,.2f}"
+            if counts.get(field):
+                values[label] = f"{counts[field]:,}"
+        if any(item["name"] == "REPORT.xlsx" for item in result["manifest"]):
+            values["Excel report"] = "REPORT.xlsx"
     elif result["status"] == "PREVIEW":
         total = result["supplierRows"]
-        values["Supplier rows"] = str(total) if total is not None else "Unknown"
+        values["Preview fee"] = "$0.00"
+        values["Supplier rows"] = f"{total:,}" if total is not None else "Unknown"
         values["Supplier rows sampled"] = str(_supplier_sample(result))
         suppliers = [s for s in result["sources"] if s["role"] == "supplier"]
         values["Sampled rows filtered out"] = str(sum(s["filteredRows"] for s in suppliers))
@@ -911,6 +950,11 @@ def _totals(result: dict) -> list[dict[str, str]]:
         ):
             amount = result[key]
             values[label] = f"${amount}" if amount is not None else "Full count needed"
+    warnings = len(result.get("warnings", []))
+    if result["status"] == "PREVIEW":
+        warnings += sum(len(source.get("warnings", [])) for source in result["sources"])
+    if warnings:
+        values["Warnings in SUMMARY"] = str(warnings)
     return [{"metric": key, "value": val} for key, val in values.items()]
 
 

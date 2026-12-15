@@ -6,23 +6,132 @@
             "title": "Clean leads",
             "transformation": {
                 "fields": [
-                    "leadId", "entity", "name", "company", "email", "linkedin", "phone", "customId", "domain",
-                    "placeId", "supplierIds", "exclusiveTo", "batchId"
+                    "name",
+                    "company",
+                    "email",
+                    "phone",
+                    "linkedin",
+                    "supplierIds",
+                    "exclusiveTo",
+                    "domain",
+                    "title",
+                    "customId",
+                    "placeId",
+                    "entity",
+                    "leadId",
+                    "batchId"
                 ]
             },
             "display": {
                 "component": "table",
                 "properties": {
-                    "leadId": { "label": "Lead ID", "format": "text" },
-                    "supplierIds": { "label": "Contributing suppliers", "format": "array" },
-                    "exclusiveTo": { "label": "Exclusive to", "format": "text" }
+                    "name": {
+                        "label": "Name",
+                        "format": "text"
+                    },
+                    "company": {
+                        "label": "Company",
+                        "format": "text"
+                    },
+                    "email": {
+                        "label": "Email",
+                        "format": "text"
+                    },
+                    "phone": {
+                        "label": "Phone",
+                        "format": "text"
+                    },
+                    "linkedin": {
+                        "label": "LinkedIn",
+                        "format": "text"
+                    },
+                    "supplierIds": {
+                        "label": "Suppliers",
+                        "format": "array"
+                    },
+                    "exclusiveTo": {
+                        "label": "Exclusive to",
+                        "format": "text"
+                    },
+                    "domain": {
+                        "label": "Domain",
+                        "format": "text"
+                    },
+                    "title": {
+                        "label": "Job title",
+                        "format": "text"
+                    },
+                    "customId": {
+                        "label": "Custom ID",
+                        "format": "text"
+                    },
+                    "placeId": {
+                        "label": "Place ID",
+                        "format": "text"
+                    },
+                    "entity": {
+                        "label": "Record type",
+                        "format": "text"
+                    },
+                    "leadId": {
+                        "label": "Lead ID",
+                        "format": "text"
+                    },
+                    "batchId": {
+                        "label": "Batch ID",
+                        "format": "text"
+                    }
+                }
+            }
+        },
+        "coverage": {
+            "title": "Supplier coverage",
+            "transformation": {
+                "fields": [
+                    "name",
+                    "supplierIds",
+                    "exclusiveTo",
+                    "company",
+                    "email",
+                    "leadId"
+                ]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "name": {
+                        "label": "Name",
+                        "format": "text"
+                    },
+                    "supplierIds": {
+                        "label": "Suppliers",
+                        "format": "array"
+                    },
+                    "exclusiveTo": {
+                        "label": "Exclusive to",
+                        "format": "text"
+                    },
+                    "company": {
+                        "label": "Company",
+                        "format": "text"
+                    },
+                    "email": {
+                        "label": "Email",
+                        "format": "text"
+                    },
+                    "leadId": {
+                        "label": "Lead ID",
+                        "format": "text"
+                    }
                 }
             }
         },
         "provenance": {
             "title": "All fields and provenance",
             "transformation": {},
-            "display": { "component": "table" }
+            "display": {
+                "component": "table"
+            }
         }
     }
 }

@@ -2,7 +2,7 @@
     "actorSpecification": 1,
     "name": "lead-supplier-cost-analyzer",
     "title": "Lead Supplier Cost Analyzer",
-    "description": "Compare lead lists, remove duplicates and exclude CRM matches. See each supplier’s exclusive leads, overlap and cost per usable lead in Excel.",
+    "description": "Compare up to 20 lead lists, remove duplicates and exclude CRM matches. Export clean leads and an Excel report showing supplier overlap, exclusive leads and cost per delivered lead.",
     "version": "0.3",
     "buildTag": "pilot",
     "defaultMemoryMbytes": 2048,

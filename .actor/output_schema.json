@@ -5,40 +5,43 @@
         "overview": {
             "type": "string",
             "title": "Run results",
-            "description": "Verified totals for this run. Clean leads are in the separate default dataset.",
+            "description": "Delivery totals and event fees for completed comparisons. Preview shows sample counts and estimated comparison fees.",
             "template": "{{storages.datasets.overview.apiUrl}}/items"
-        },
-        "summary": {
-            "type": "string",
-            "title": "Full summary and file manifest (JSON)",
-            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
         },
         "dataset": {
             "type": "string",
             "title": "Clean leads",
-            "description": "Use only after a successful, complete delivery.",
+            "description": "Choose Clean leads for contact details or Supplier coverage for shared and exclusive leads. Use only after a successful, complete delivery.",
             "template": "{{links.apiDefaultDatasetUrl}}/items"
+        },
+        "workbook": {
+            "type": "string",
+            "title": "Excel report",
+            "description": "Six worksheets with supplier costs, overlap and samples. Available for completed comparisons with Excel reporting enabled.",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/REPORT.xlsx"
         },
         "suppliers": {
             "type": "string",
             "title": "Supplier costs and coverage",
-            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUPPLIERS.csv"
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUPPLIERS.csv",
+            "description": "See eligible leads, supplier spend and unit costs. Comparisons also show coverage lost if each supplier is removed."
         },
         "overlap": {
             "type": "string",
             "title": "Pairwise overlap",
-            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OVERLAP.csv"
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OVERLAP.csv",
+            "description": "Number of delivered leads shared by each pair of suppliers."
+        },
+        "summary": {
+            "type": "string",
+            "title": "Full summary and file manifest (JSON)",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY",
+            "description": "Run status, counts, fee details, warnings and a list of files."
         },
         "files": {
             "type": "string",
             "title": "Audit, CRM matches, lost coverage and webhook receipts",
             "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
-        },
-        "workbook": {
-            "type": "string",
-            "title": "Excel report",
-            "description": "Available for completed comparisons with Excel reporting enabled.",
-            "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/REPORT.xlsx"
         }
     }
 }

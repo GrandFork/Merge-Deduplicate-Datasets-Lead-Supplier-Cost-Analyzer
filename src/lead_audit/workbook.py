@@ -31,6 +31,9 @@ _TITLE, _NOTE, _HEADER, _CENTER_HEADER, _KPI, _KPI_USD, _FOOTER, _CENTER_FOOTER,
 _NUMERIC = (_COUNT, _USD, _PERCENT)
 _METRICS = (_TEXT, _COUNT, _PERCENT, _TEXT)
 _DIRECTORY = (_TEXT, _TAB, _CENTER, _TEXT)
+_REVIEW = _BODY + 2 * len(_NUMBER_FORMATS)
+_BACK = _REVIEW + len(_METRICS)
+_IMPACT = (_TEXT, _COUNT, _PERCENT, _USD)
 
 
 class Column(NamedTuple):
@@ -48,8 +51,10 @@ def _styles() -> str:
         (10, "FFFFFF", True),
         (16, "065F60", True),
         (10, "006B71", True),
+        (10, "794200", True),
+        (16, "12314A", True),
     ]
-    colors = ["12314A", "E6F1F6", "086764", "E1F5EF", "F1F6F9"]
+    colors = ["12314A", "E6F1F6", "086764", "E1F5EF", "F1F6F9", "FFF0CF"]
     # Font, fill, number format, vertical divider, alignment. Use the same
     # alignment for each column's label and its values, including blank cells.
     formats = [
@@ -68,6 +73,10 @@ def _styles() -> str:
             formats.append(
                 (5 if kind == _TAB else 0, fill, num, 1, "left" if kind == _TEXT else "center")
             )
+    for kind in _METRICS:
+        formats.append((6, 7, _NUMBER_FORMATS[kind], 1, "left" if kind == _TEXT else "center"))
+    # Some viewers force all internal links to dark blue. Keep this title light.
+    formats.append((7, 3, 0, 0, "left"))
     font_xml = "".join(
         f'<font><name val="Calibri"/><sz val="{size}"/><color rgb="FF{color}"/>'
         f"{'<b/>' if bold else ''}{'<u/>' if index == 5 else ''}</font>"
@@ -88,7 +97,10 @@ def _styles() -> str:
     )
     return (
         f'<styleSheet xmlns="{_MAIN}">'
-        '<numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00######"/>'
+        # Keep ordinary prices short and retain sub-cent fees without rounding them to zero.
+        '<numFmts count="1"><numFmt numFmtId="164" '
+        'formatCode="[&gt;=1]&quot;$&quot;#,##0.00;[&lt;=-1]-&quot;$&quot;#,##0.00;'
+        '&quot;$&quot;0.00######"/>'
         "</numFmts>"
         f'<fonts count="{len(fonts)}">{font_xml}</fonts>'
         f'<fills count="{len(colors) + 2}"><fill><patternFill patternType="none"/></fill>'
@@ -127,12 +139,14 @@ def _row(
             fmt = _CENTER_FOOTER
         elif style == _KPI and kind == _USD:
             fmt = _KPI_USD
+        elif style == _REVIEW:
+            fmt = _REVIEW + index
         cell = f'<c r="{_COLUMNS[index]}{number}" s="{fmt}"'
         if value is None or value == "":
             cells.append(cell + "/>")
             continue
         # Only explicit metric columns can become numbers. IDs and phones stay text.
-        if kind in _NUMERIC and style in (0, _KPI):
+        if kind in _NUMERIC and style in (0, _KPI, _REVIEW):
             try:
                 qty = Decimal(str(value))
             except InvalidOperation:
@@ -174,6 +188,12 @@ def _sheet(
             for row, tab in links
         )
         navigation = f"<hyperlinks>{items}</hyperlinks>"
+    elif not summary:
+        title = "‹  Summary     /     " + title
+        navigation = (
+            """<hyperlinks><hyperlink ref="A1" location="'Summary'!A1" """
+            """tooltip="Back to Summary"/></hyperlinks>"""
+        )
     color = "12314A" if summary else "086764"
     return b"".join(
         [
@@ -186,7 +206,7 @@ def _sheet(
                 f'<selection pane="bottomLeft" activeCell="{anchor}" sqref="{anchor}"/>'
                 f"</sheetView></sheetViews><cols>{cols}</cols><sheetData>"
             ).encode(),
-            _row(1, [title], style=_TITLE, height=36),
+            _row(1, [title], style=_TITLE if summary else _BACK, height=36),
             _row(2, [note], style=_NOTE, height=32),
             *rows,
             (
@@ -250,15 +270,21 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
             "INCOMPATIBLE_PERIOD": "Suppliers cover different periods.",
             "INCOMPATIBLE_SCOPE": "Suppliers cover different markets.",
         }
-        add(["Unavailable cost", reason, "", explanation.get(reason, "")], _METRICS, _FOOTER, 32)
+        add(["Unavailable cost", reason, "", explanation.get(reason, "")], _METRICS, _REVIEW, 32)
     fees = summary.get("combinedCharges", summary.get("charges", {}))
     if fees:
         add(
             [
-                "Simulated Actor fee" if summary.get("simulated", True) else "Actor fee",
+                "Actor fee (demo)"
+                if summary.get("demo")
+                else "Simulated Actor fee"
+                if summary.get("simulated", True)
+                else "Actor fee",
                 fees["totalUsd"],
                 "Separate from spend",
-                "Includes scan and delivery fees",
+                "Free sample with fictional leads"
+                if summary.get("demo")
+                else "Includes scan and delivery fees",
             ],
             [_TEXT, _USD, _CENTER, _TEXT],
         )
@@ -268,6 +294,29 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
             [_TEXT, _USD, _TEXT, _TEXT],
         )
     if suppliers > 1:
+        # Use the same counts and denominators as SUPPLIERS.csv. Supplier IDs are
+        # unique even when the buyer has assigned identical display labels.
+        add(
+            ["Supplier ID", "Exclusive leads", "Share lost if removed", "Cost per exclusive lead"],
+            _IMPACT,
+            _HEADER,
+            27,
+        )
+        for supplier in summary["suppliers"]:
+            cost = supplier.get("costPerExclusiveUsd")
+            if cost is None:
+                cost = {
+                    "ZERO_DENOMINATOR": "No exclusive leads",
+                    "MISSING_SPEND": "Spend missing",
+                    "INCOMPATIBLE_PERIOD": "Different periods",
+                    "INCOMPATIBLE_SCOPE": "Different markets",
+                }.get(supplier.get("costPerExclusiveReason"), "Unavailable")
+            sid = supplier["id"]
+            add(
+                [sid, supplier.get("exclusive"), supplier.get("lossPct"), cost],
+                _IMPACT,
+                height=23 + 15 * ((len(sid) - 1) // 25),
+            )
         shared = summary.get("shared", 0)
         add(["Coverage", "Leads", "Share of leads", "Supplier contribution"], _METRICS, _HEADER)
         for label, n, detail in [
@@ -283,12 +332,17 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
     for key, (label, definition) in _OUTCOMES.items():
         if key in outcomes:
             n = outcomes[key]
+            review = key == "review" and n > 0
+            if review:
+                definition = "Check the reason in Audit before using these rows."
             add(
                 [label, n, n * 100 / scanned if scanned else None, definition],
                 _METRICS,
+                _REVIEW if review else 0,
+                34 if review else 23,
             )
     for warning in summary.get("warnings", [])[:10]:
-        add(["Check results", "", "", warning], _METRICS, _FOOTER, 42)
+        add(["Check results", "", "", warning], _METRICS, _REVIEW, 42)
     links: list[tuple[int, str]] = []
 
     def reference(filename: str, tab: str, coverage: str, contents: str) -> None:

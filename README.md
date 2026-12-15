@@ -1,20 +1,41 @@
 # Lead Supplier Cost Analyzer
 
-Which supplier would you miss if you dropped it? Compare up to 20 lists and see how many usable contacts, companies or locations each contributes exclusively. Export one row per eligible lead, a supplier cost breakdown and an audit of duplicates, CRM matches and review decisions.
+Which leads would you lose if you stopped buying from one supplier? Compare up to 20 lead lists, remove duplicates, exclude contacts already in your CRM and see the cost of each supplier’s exclusive leads.
 
-**Private pilot · 0.3** Use synthetic inputs for evaluation. Hosted billing, recovery and account isolation still need live verification. A usable lead passes your matching and exclusion rules. The Actor does not verify deliverability, enrich data, write to your CRM or contact anyone.
+You get a clean dataset, a six-tab Excel report and an audit showing what happened to each input row. Bring your own lists. A delivered lead passed your matching and exclusion rules. The Actor does not test inboxes, find new prospects, write to your CRM or contact anyone.
 
-## Start with the demo
+## Try the demo
 
-Open the Actor in your Apify account. No local installation is required. Use Limited permissions, restricted storage and disabled run sharing. If importing a private copy, keep `.actor`, `src`, `Dockerfile`, `README.md`, `pyproject.toml` and `uv.lock` together at the build root. The default memory is 2,048 MB.
+1. Under **Action**, select **Try a free built-in comparison** and start the run. The demo uses fictional data and needs no connections. It generates zero billable Actor events.
+2. Open **Run results**. You should see 11 rows scanned and three leads delivered. Two records matched the CRM, two were duplicates, three need review and one was filtered out.
+3. Open **Clean leads** and choose **Supplier coverage** to see who provided each lead. Milo is shared. Only North provided Bea. Only South provided Nia.
+4. Open **Excel report**. On **Summary**, compare what you would lose by dropping each supplier. Select **Audit** to investigate the three held rows.
 
-Choose **Try a free built-in comparison** in the Action menu and leave the other fields at their defaults. The equivalent JSON is `{"action":"demo"}`. The synthetic demo needs no account connections. It never sends a webhook or writes delivery history.
+| Fictional supplier | Spend | Delivered from this supplier | Exclusive | Cost per exclusive lead |
+| --- | ---: | ---: | ---: | ---: |
+| A · North | $12 | 2 | 1 | $12 |
+| B · South | $9 | 2 | 1 | $9 |
 
-Open **Excel report** or `REPORT.xlsx` in the default key-value store. North and South supplied 11 rows. Three leads qualified, including one shared lead. Two rows matched the CRM, three rows went to review, one was filtered and two were duplicate copies. The two suppliers cost $21 together, or $7 per eligible lead. The same CRM record matched two supplier rows on three keys in total. The reference file lists each match separately.
+North and South overlap on one contact, so their four supplier credits represent **three distinct leads**. The $21 supplier spend works out to **$7 per delivered lead**. Dropping either supplier would lose one of those three leads. South costs $3 less per exclusive lead in this example.
+
+## Compare your own lists
+
+1. Choose **Preview field mappings**. Paste CSV, Excel cells or JSON, or select a dataset or Google Sheet. Include the header for tabular data. For multiple lists, use **Suppliers** with a different ID for each supplier.
+2. Add your CRM list under **Exclusions** if you want to remove existing contacts. Enter spend in USD for each supplier to see unit costs. Use lists covering the same market and time period.
+3. Check **Run results** for missing match keys, filtered rows and the estimated comparison fee. A preview samples up to 100 rows per source, delivers no leads and generates zero billable Actor events.
+4. Choose **Compare suppliers or clean one source** when the mappings and budget look right. After a successful run, check for **COMPLETE** and open the results.
+
+| Question | Where to look |
+| --- | --- |
+| How many leads did I get? | **Run results** shows the delivery rate, exclusive and shared leads, supplier spend and the separate Actor fee. |
+| Which leads would I lose? | **Supplier coverage** shows the supplier IDs and **Exclusive to**. A blank exclusive field means the lead is shared. |
+| How much did each supplier contribute? | **Excel report → Summary** shows the share lost if removed and cost per exclusive lead. **Suppliers** shows the full breakdown. |
+| Why is a row missing? | **Audit** shows the outcome. **CRM matches** lists each matching key, so a single excluded row can appear more than once. |
+| Where is the full export? | Use the default dataset and CSV files for all rows. Excel detail tabs include a sample of up to 500 rows each. |
 
 ## What a comparison costs
 
-The pilot uses two events. Check the run's pricing before starting. Local and private unmetered comparisons simulate these amounts. Separate platform usage may apply to unmetered tests.
+Check the pricing on the run before starting. The event prices below apply to paid comparisons. Unmetered runs show simulated fees, and separate platform usage may apply.
 
 | Event | USD per unit | Per 1,000 | What counts in a paid run |
 | --- | ---: | ---: | --- |
@@ -25,28 +46,27 @@ For 100,000 rows and 80,000 deliveries, the fee is $0.40 + $17.60 = **$18.00**. 
 
 Multiply the two counts in `SUMMARY.charges` by the unit rates above and compare the sum with `totalUsd` and the run's Apify event counts. A stage incurs scan fees even if its group never completes. Finalization charges for deliveries only. `combinedCharges` includes earlier stages, including superseded paid stages. Avoid adding those charges twice.
 
-Set `maxChargeUsd` as a decimal string such as `"1.00"` to lower the Apify run limit. The lower limit applies, including zero. A budget shortfall before scanning blocks processing. If delivery exceeds the remaining budget after scanning, the scan can still cost money and no clean dataset is released. Interrupted runs can leave partial data and charges.
+Set `maxChargeUsd` as a decimal string such as `"1.00"` to cap Actor event fees for this run. The lower of the input cap and the Apify run cap applies, including zero. This setting does not change the platform limit or cap separate account usage. A budget shortfall before scanning blocks processing. If delivery exceeds the remaining budget after scanning, the scan can still cost money and no clean dataset is released. Interrupted runs can leave partial data and charges.
 
-## Bring your own lists
+## Input formats
 
 For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Open **Run results** to see how many supplier rows the preview sampled, how many the filters removed and how many lack a usable match key. These counts cover up to 100 rows per source and can overlap. CRM counts appear separately. See `SUMMARY` for each source’s mapping and coverage.
 
 **Estimated scan fee** covers every supplier row, including filtered rows. **Maximum comparison fee** includes that scan plus one possible new lead per supplier row, before any budget cap. Both estimates describe a future comparison. Preview adds no billable events. If the full count is unknown, the table says **Full count needed**. It never projects the sample to the whole list.
 
-Switch to **Compare suppliers or clean one source** when ready. For several lists, put the input inside each supplier's `sources`. A source takes exactly one of the following.
+Switch to **Compare suppliers or clean one source** when ready. For several lists, put the input inside each supplier's `sources`. Each source takes one of the fields below. For private Sheets, choose a single `googleConnector` at the top level. It applies to all supplier and CRM tabs in the run.
 
 | Field | Contents |
 | --- | --- |
 | `csvText` | UTF-8 CSV with distinct headers, including quoted cells. |
 | `excelText` | Copy the range in Excel with its headers and paste the tab-separated cells. Format identifiers as text before copying to keep leading zeroes. |
 | `jsonText` | Paste an array of objects, one object, or one object per line into the text field. In the JSON editor encode it as a string. |
-| `googleConnector` | Select **Connect Google Account** for private Sheets. Use the same saved connection for all supplier and CRM tabs in this run. |
 | `googleSheet` | Spreadsheet ID or standard Google Sheets edit link with optional `#gid=123`. Use `sheetRange` for a range like `A1:F500` that includes headings. |
 | `id` | A dataset ID or a `storeId/KEY` CSV record. Select the matching Apify resource in the appropriate read-only picker. |
 
-Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for large inputs. Pasted data remains in the Actor input. Keep that input private. Temporary comparison copies are removed after the run. For a single quick input, a supplier object containing only its ID and optional pricing details can supply the cost.
+Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for large inputs. Pasted data remains in the Actor input. Keep that input private. Normal shutdown removes temporary working copies. A forced stop can leave temporary files behind. For a single quick input, a supplier object containing only its ID and optional pricing details can supply the cost.
 
-Use the same source formats inside `exclusions` for one-off checks. History, scheduled runs and age checks require a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. Use a fresh key-value store for a time-sensitive CSV export.
+Use the same source formats inside `exclusions` for one-off checks. History, scheduled runs and age checks require a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. If a lead has no usable key type in common with a required exclusion list, the Actor holds it for review. Use a fresh key-value store for a time-sensitive CSV export.
 
 **Fixing a CSV row.** The header is row 1. A quoted cell containing a line break still belongs to one row. The status and `SUMMARY.message` identify the source and row and compare the column count with the header. For example, a five-column row with an empty third cell should read `Ava Lane,ava@example.test,,Sales Director,West`. Put double quotes around a cell that contains a comma.
 
@@ -85,7 +105,7 @@ Selected fields from the synthetic dataset, shown as JSON Lines.
 {"name":"Ava Lane","customId":"001","supplierIds":["A","B"],"exclusiveTo":null}
 ```
 
-Dropping A would leave both leads. Dropping B would lose Nia, half of the eligible list. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The simulated Actor fee for four scanned rows and two deliveries is **$0.000456**, separate from $21 in supplier spend.
+Dropping A would leave both leads. Dropping B would lose Nia, half of the eligible list. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The Actor fee at the listed rates for four scanned rows and two deliveries is **$0.000456**, separate from $21 in supplier spend.
 
 Use matching periods and markets for cost comparisons. Shared leads count once in combined coverage. Unavailable prices, incompatible scopes or periods and zero denominators can leave costs blank. Use a new comparison with the remaining lists to evaluate multiple removals.
 
@@ -156,11 +176,11 @@ Use a successful `COMPLETE` run with action `compare` or `finalize` for downstre
 
 **Clean leads.** When a mapped text column has values in the batch, a lead without that value gets an empty string in the dataset and JSONL export. Blank cells have no entry in `fieldSources`. Unused columns can be absent. For a shared lead, `exclusiveTo` remains `null`.
 
-**Excel navigation.** On Summary, select an underlined sheet name in the **Workbook tab** column to open that sheet. If the mobile preview ignores taps, download `REPORT.xlsx` from the run's default key-value store and open it in a spreadsheet app.
+**Excel navigation.** On Summary, select an underlined name in the **Workbook tab** column to open that sheet. Select the top title on any detail sheet to return to Summary. If the mobile preview ignores taps, download `REPORT.xlsx` from the run's default key-value store and open it in a spreadsheet app.
 
 ## Repeat deliveries and automate safely
 
-Hosted history, callbacks that depend on history, daily groups and purge are disabled by default during the pilot. In an enabled installation, initialize once on a manual comparison with `"history":{"scope":"acquisition","initialize":true}` and a unique `batchId`. Omit `initialize` thereafter. Use the same scope, entity and matching settings, and a fresh ID for each intended batch. A recognized completed batch returns a receipt. Reusing its ID with changed data can be rejected.
+Hosted history, callbacks that depend on history, daily groups and purge are disabled by default. The standard comparison works without them. In an enabled installation, initialize once on a manual comparison with `"history":{"scope":"acquisition","initialize":true}` and a unique `batchId`. Omit `initialize` thereafter. Use the same scope, entity and matching settings, and a fresh ID for each intended batch. A recognized completed batch returns a receipt. Reusing its ID with changed data can be rejected.
 
 For upstream success integrations, select the completed run's dataset with read access. Bind `datasetId` to `{{resource.defaultDatasetId}}` and omit the manual batch ID. A repeated recognized callback does not deliver twice. For daily groups, stage one input per expected supplier and finalize after the UTC day closes. A waiting or staged result has no deliverable list.
 
@@ -173,19 +193,8 @@ For upstream success integrations, select the completed run's dataset with read 
 - History uses keyed fingerprints with a default lifetime of 180 days. Staged snapshots include mapped values and retained custom fields. Finalization clears staged data. Cleanup removes expired history and eligible unclaimed stages after their retention periods. Unclaimed stages normally expire after seven days. Frozen batches stay available for reconciliation.
 - Schedule `purge` for the same entity, scope and group when history is enabled. Expiration alone does not erase stored data. Deleting the shared history store and queue affects all workflows for the account and Actor. Resolve holds and retire all scopes first.
 
-## Optional local evaluation
-
-With the private source package, Python 3.12 and uv, save the two-supplier JSON above as `sample.json` in the project root. On Linux or macOS, run the following in a private folder. Use a new run ID for each test.
-
-```sh
-uv sync --frozen --no-dev
-PYTHONPATH=src .venv/bin/python -m lead_audit sample.json --root .local --run-id sample-01
-```
-
-Open `.local/runs/sample-01/SUMMARY.json` and `REPORT.xlsx` in that directory. Local files stay on your machine until you remove them. This example uses simulated fees and requires no external connections.
-
 ## Interrupted runs and support
 
-Pause schedules and isolate partial results if a run fails, shows `HELD`, lacks a complete summary or has inconsistent counts. Preserve the run and its receipts. Avoid restarting or deleting evidence while charges are uncertain. Have the operator compare the original event counts, output ranges and manifest before authorizing any replacement. Hosted recovery still requires private validation.
+Pause schedules and isolate partial results if a run fails, shows `HELD`, lacks a complete summary or has inconsistent counts. Preserve the run and its receipts. Avoid restarting or deleting evidence while charges are uncertain. Have the operator compare the original event counts, output ranges and manifest before authorizing any replacement. Automatic recovery of an interrupted paid delivery is unverified.
 
 For help, contact the Actor owner privately with the run ID, build, action, status, event counts and a redacted error. Use a synthetic example to reproduce a problem. Omit customer rows, access links, keys and tokens.
