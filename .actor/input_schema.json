@@ -60,6 +60,18 @@
             "type": "string",
             "editor": "textarea"
         },
+        "excelFile": {
+            "title": "Upload supplier Excel file",
+            "description": "Upload a values-only .xlsx workbook with headers in row 1. Also select its store under Supplier CSV and Excel stores. Use Suppliers for multiple files.",
+            "type": "string",
+            "editor": "fileupload"
+        },
+        "excelSheet": {
+            "title": "Supplier worksheet",
+            "description": "Enter the exact name of a visible tab or leave blank for the first visible tab.",
+            "type": "string",
+            "editor": "textfield"
+        },
         "googleConnector": {
             "title": "Connect Google Account",
             "description": "Choose a saved connection. First time? Add a custom MCP server in Apify using https://sheetsmcp.googleapis.com/mcp/v1 and your own Google OAuth client. See README for setup.",
@@ -142,8 +154,8 @@
             ]
         },
         "sourceStores": {
-            "title": "Supplier CSV stores",
-            "description": "Upload UTF-8 CSV records to a key-value store, select it here and reference each record as storeId/KEY under Suppliers.",
+            "title": "Supplier CSV and Excel stores",
+            "description": "Select each store used for a supplier Excel upload or CSV record. This gives the Actor read access. For CSV, specify storeId/KEY in Suppliers.",
             "type": "array",
             "editor": "resourcePicker",
             "resourceType": "keyValueStore",
@@ -301,6 +313,16 @@
                                     "type": "string",
                                     "title": "Optional sheet range",
                                     "description": "Choose an A1 range including the header on the selected tab, such as A1:G2000."
+                                },
+                                "excelFile": {
+                                    "type": "string",
+                                    "title": "Excel file",
+                                    "description": "Use storeId/record.xlsx from the matching selected store or its Apify record URL."
+                                },
+                                "excelSheet": {
+                                    "type": "string",
+                                    "title": "Excel worksheet",
+                                    "description": "Enter an exact visible worksheet name. Omit to use the first visible worksheet."
                                 }
                             }
                         }
@@ -319,8 +341,8 @@
             ]
         },
         "crmStores": {
-            "title": "Required exclusion CSV stores",
-            "description": "Select stores for required CSV records. Use a fresh store for each timestamped CRM export.",
+            "title": "CRM CSV and Excel stores",
+            "description": "Select each store used for an exclusion list, including Excel uploads. For age checks, upload to a fresh store.",
             "type": "array",
             "editor": "resourcePicker",
             "resourceType": "keyValueStore",
@@ -328,9 +350,21 @@
                 "READ"
             ]
         },
+        "crmExcelFile": {
+            "title": "Upload CRM Excel file",
+            "description": "Upload a values-only .xlsx exclusion list and select its store under CRM CSV and Excel stores. The Actor checks this list in addition to Exclusions.",
+            "type": "string",
+            "editor": "fileupload"
+        },
+        "crmExcelSheet": {
+            "title": "CRM worksheet",
+            "description": "Enter a visible tab name in the CRM workbook or leave blank for the first visible tab.",
+            "type": "string",
+            "editor": "textfield"
+        },
         "exclusions": {
             "title": "Exclusions",
-            "description": "Add CRM contacts to exclude from delivery. Use a timestamped Apify export for scheduled runs or age checks. You can also paste or link a list for a one-off comparison.",
+            "description": "Exclude CRM matches. For scheduled runs, delivery history or age checks, use a timestamped Apify export. You can also paste or link a list for a one-off comparison.",
             "type": "array",
             "editor": "json",
             "items": {
@@ -449,6 +483,16 @@
                         "type": "string",
                         "title": "Optional sheet range",
                         "description": "Choose an A1 range including the header on the selected tab, such as A1:G2000."
+                    },
+                    "excelFile": {
+                        "type": "string",
+                        "title": "Excel file",
+                        "description": "Use storeId/record.xlsx from the matching selected store or its Apify record URL."
+                    },
+                    "excelSheet": {
+                        "type": "string",
+                        "title": "Excel worksheet",
+                        "description": "Enter an exact visible worksheet name. Omit to use the first visible worksheet."
                     }
                 }
             }
@@ -552,12 +596,59 @@
             "editor": "checkbox",
             "default": true
         },
+        "historyScope": {
+            "title": "Delivery history project",
+            "description": "Reuse the same project ID to exclude previous deliveries automatically. Choose 1–64 letters, numbers, underscores, hyphens or dots. Start with a character other than a dot. Leave blank for a one-off comparison.",
+            "type": "string",
+            "editor": "textfield",
+            "sectionCaption": "Prevent repeat deliveries",
+            "sectionDescription": "Compare saves matching fingerprints for this project. Preview does not read or change history. If using CRM exclusions, choose a fresh, timestamped export."
+        },
+        "historyDays": {
+            "title": "Remember delivered leads for this many days",
+            "description": "Use with a project only. The default is 180 days. Keep the retention period and matching rules consistent for each project.",
+            "type": "integer",
+            "editor": "number",
+            "minimum": 1,
+            "maximum": 180
+        },
         "excelReport": {
             "title": "Create an Excel report",
             "description": "Save REPORT.xlsx with supplier economics, overlap and bounded samples. Full records remain available separately.",
             "type": "boolean",
             "editor": "checkbox",
             "default": true
+        },
+        "export": {
+            "title": "Custom CSV export",
+            "description": "Choose columns, rename headers, sort, calculate values or join lookup tables. For example, {\"columns\":[\"name\",{\"field\":\"email\",\"as\":\"Work email\"}],\"sort\":[{\"field\":\"name\"}]}. See the README for more options.",
+            "type": "object",
+            "editor": "json",
+            "additionalProperties": true,
+            "sectionCaption": "Customize your export"
+        },
+        "exportToGoogleSheets": {
+            "title": "Send leads to Google Sheets",
+            "description": "After a completed comparison, create a new tab in your spreadsheet using the custom export or standard lead fields. Existing tabs are left intact.",
+            "type": "boolean",
+            "editor": "checkbox",
+            "default": false,
+            "sectionCaption": "Google Sheets output",
+            "sectionDescription": "Optional. Use a dedicated service account with Editor access to the destination. The Google connection for reading source lists stays separate."
+        },
+        "outputSpreadsheetId": {
+            "title": "Destination spreadsheet ID or link",
+            "description": "Share only the destination spreadsheet with the service account. Enter its Google Sheets ID or edit URL here. Leave blank if export is off.",
+            "type": "string",
+            "editor": "textfield",
+            "isSecret": true
+        },
+        "googleServiceAccount": {
+            "title": "Google service account JSON key",
+            "description": "Paste the full service account JSON key here only. Keep it out of regular inputs. Leave blank if export is off.",
+            "type": "string",
+            "editor": "textfield",
+            "isSecret": true
         },
         "webhook": {
             "title": "Send a results webhook",

@@ -91,11 +91,19 @@ PRESETS = ("generic", "code-crafter", "compass", "harvestapi")
 
 # Keep this contract aligned with the Console schema. It also protects local
 # callers and saved inputs that reach the Actor without schema validation.
-INTAKE_FIELDS = frozenset({"csvText", "excelText", "jsonText", "googleSheet", "sheetRange"})
+INTAKE_FIELDS = frozenset(
+    {"csvText", "excelText", "jsonText", "googleSheet", "sheetRange", "excelFile", "excelSheet"}
+)
 CONTACT_KEYS = ("email", "linkedin", "phone", "customId")
 _OPTIONS = INTAKE_FIELDS | frozenset(
     {
         "action",
+        "historyScope",
+        "historyDays",
+        "export",
+        "exportToGoogleSheets",
+        "crmExcelFile",
+        "crmExcelSheet",
         "matchBy",
         "smartMatching",
         "filters",
@@ -207,19 +215,26 @@ def _check(condition: object, reason: str) -> None:
         raise ValueError(reason)
 
 
-def _safe_input(value: object) -> None:
+def _safe_input(value: object, path: tuple[str, ...] = ()) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
             _check(
                 isinstance(key, str) and re.sub("[^a-z]", "", key.lower()) not in _CREDENTIALS,
                 "Do not include credentials. Use read-only storage pickers.",
             )
-            _safe_input(item)
+            _safe_input(item, (*path, key))
     elif isinstance(value, str) and re.match(r"^\s*[a-zA-Z][a-zA-Z0-9+.-]*://", value):
-        raise ValueError("Select a resource ID rather than a URL.")
+        # Values in a pasted lookup or calculation are inert display text.
+        if path[:-1] != ("export", "lookups", "rows") and path != (
+            "export",
+            "calculated",
+            "args",
+            "value",
+        ):
+            raise ValueError("Select a resource ID rather than a URL.")
     elif isinstance(value, list):
         for item in value:
-            _safe_input(item)
+            _safe_input(item, path)
 
 
 def _identifier(value: object, pattern: re.Pattern = _ID) -> str:
@@ -243,6 +258,18 @@ def _money(value: object) -> None:
 
 def _extended_options(spec: Spec) -> None:
     raw = spec.raw
+    _check(
+        not raw.keys() & {"historyScope", "historyDays", "crmExcelFile", "crmExcelSheet"},
+        "Prepare project and file inputs first.",
+    )
+    _check(
+        raw.get("exportToGoogleSheets", False) is False, "Configure Google Sheets output on Apify."
+    )
+    if "export" in raw:
+        from . import custom_export
+
+        _check(spec.action in ("compare", "preview"), "Use custom export with Compare or Preview.")
+        custom_export.validate(raw["export"], preserve_custom=raw.get("preserveCustomFields", True))
     _check(not INTAKE_FIELDS.intersection(raw), "Prepare pasted and linked inputs first.")
     for name in ("excelReport", "preserveCustomFields", "webhook"):
         _check(isinstance(raw.get(name, False), bool), f"Use true or false for {name}.")

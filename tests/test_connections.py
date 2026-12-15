@@ -218,7 +218,7 @@ async def test_hosted_credentials_stay_out_of_reports_history_and_failed_receipt
     )
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     encrypted = raw.copy()
-    for name in connections.SECRET_FIELDS:
+    for name in connections.SECRET_FIELDS.intersection(raw):
         box = public_encrypt(raw[name], public_key=key.public_key())
         encrypted[name] = f"ENCRYPTED_VALUE:{box['encrypted_password']}:{box['encrypted_value']}"
         with pytest.raises(ValueError):
@@ -256,5 +256,5 @@ async def test_hosted_credentials_stay_out_of_reports_history_and_failed_receipt
                 artifacts.append(gzip.decompress(path.read_bytes()))
     with ZipFile(BytesIO(report["REPORT.xlsx"])) as workbook:
         artifacts.extend(workbook.read(name) for name in workbook.namelist())
-    for name in connections.SECRET_FIELDS:
+    for name in connections.SECRET_FIELDS.intersection(raw):
         assert all(raw[name].encode() not in data for data in artifacts)

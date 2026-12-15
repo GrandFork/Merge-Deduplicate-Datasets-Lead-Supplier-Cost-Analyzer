@@ -21,13 +21,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import connections, google_connector, sheets
+from . import auto_history, connections, google_connector, sheets, workbook_input
 from .contracts import ColumnMappingError, Spec, UnknownInputField, parse_spec, validate_field_names
 from .delivery import Ports, verify_manifest
 from .delivery import digest as _hash
 from .delivery import encoded as _json
 from .meter import Charge, Meter, RunCheckFailed, secure_current_run
 from .sources import require_space as _space
+from .state import Scope
 
 if TYPE_CHECKING:
     from apify import Configuration
@@ -49,6 +50,7 @@ class _Progress:
     step: str = "starting the Actor"
     summary_attempted: bool = False
     overview_warning: str = ""
+    sheets_warning: bool = False
     verified_dataset_rows: int = 0
 
     def failure(self, exc: Exception) -> str:
@@ -61,6 +63,7 @@ class _Progress:
         if isinstance(exc, ColumnMappingError) and self.step in (
             "validating input",
             "processing source rows",
+            "reading selected sources",
         ):
             return f"{exc} No leads delivered."
         if isinstance(exc, google_connector.ConnectorError) and exc.reason in {
@@ -75,7 +78,16 @@ class _Progress:
         if type(status) is int and 400 <= status <= 599:
             reason = f"HTTP {status}"
         elif isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
-            if exc.args[0] in google_connector.MESSAGES or exc.args[0] in sheets.INPUT_MESSAGES:
+            from . import custom_export, sheet_export
+
+            if (
+                exc.args[0] in google_connector.MESSAGES
+                or exc.args[0] in sheets.INPUT_MESSAGES
+                or exc.args[0] in auto_history.INPUT_MESSAGES
+                or exc.args[0] in workbook_input.messages()
+                or exc.args[0] in custom_export.INPUT_MESSAGES
+                or exc.args[0] == sheet_export.INVALID
+            ):
                 return f"{exc.args[0]} No leads delivered."
             reason = {
                 "Restricted storage is required.": "storage is not restricted",
@@ -97,8 +109,11 @@ class _Progress:
                 "Select a timestamped CRM resource for freshness checks.": "select a timestamped CRM export in Apify storage",
                 "A merged lead exceeds the single-record byte limit.": "reduce custom fields or turn off Preserve original custom fields, then check scan charges",
                 "Select a readable dataset.": "check the dataset ID and READ access",
-                "Select a readable CSV store.": "check the CSV store ID and READ access",
+                "Select a readable CSV store.": "check the CSV or Excel store ID and READ access",
+                "Select the referenced key-value store with READ permission.": "select the matching supplier or CRM store for READ access",
+                "Check the selected CSV record key and READ permission.": "check the CSV or Excel record key and READ access",
                 "Record write unconfirmed.": "record write unconfirmed",
+                "History settings changed.": "reuse the same entity, matchBy order, smartMatching and historyDays, or choose a new historyScope",
                 "History identity mismatch.": "check the owner and private storage names",
                 "History binding mismatch.": "history store and queue do not match",
                 "History initialization required.": "first use requires history.initialize",
@@ -307,6 +322,7 @@ async def download_csv(
     *,
     ports: Ports | None = None,
     expected_id: str | None = None,
+    max_bytes: int | None = None,
 ) -> _Version:
     meta = await store.get()
     if meta is None:
@@ -317,6 +333,8 @@ async def download_csv(
             raise ValueError("Check the selected CSV record key and READ permission.")
         with path.open("wb") as out:
             async for block in record["value"].aiter_bytes():
+                if max_bytes is not None and out.tell() + len(block) > max_bytes:
+                    raise ValueError(workbook_input.LIMIT)
                 _space(path.parent, len(block))
                 out.write(block)
     await version.verify()
@@ -356,7 +374,24 @@ async def _resources(
         with tempfile.NamedTemporaryFile(dir=ports.root, suffix=suffix, delete=False) as file:
             path = Path(file.name)
             ports.temporary_inputs.append(path)
-        if separator:
+        if id in ports.workbooks:
+            from .excel_import import MAX_BYTES
+
+            record, tab = ports.workbooks[id]
+            version = await download_csv(
+                client.key_value_store(storage),
+                record,
+                path,
+                ports=ports,
+                expected_id=storage,
+                max_bytes=MAX_BYTES,
+            )
+            count = await asyncio.to_thread(
+                workbook_input.materialize, path, path, tab, spec.source_paths[id]
+            )
+            if ports.preview_counts is not None:
+                ports.preview_counts[id] = count
+        elif separator:
             version = await download_csv(
                 client.key_value_store(storage), key, path, ports=ports, expected_id=storage
             )
@@ -498,7 +533,7 @@ async def _binary(store: Store, key: str, value: bytes, content_type: str) -> No
 
 @dataclass
 class Generation:
-    """Private pilot. Serialize the account’s workflows under one actor-wide claim.
+    """Serialize a project, or all legacy workflows in the private pilot.
 
     Keep request claims permanently. Each process gets a new nonce, including
     during migration. A stale read of HEAD cannot win an already claimed key.
@@ -512,6 +547,7 @@ class Generation:
     number: int
     check_access: Guard
     binding: str | None = None
+    project: Scope | None = None
 
     @classmethod
     async def claim(
@@ -524,6 +560,7 @@ class Generation:
         allow_legacy: bool = True,
         initialize: bool = False,
         verify_identity: Guard | None = None,
+        project: Scope | None = None,
     ) -> Generation:
         async def restricted() -> None:
             await _restricted(store)
@@ -546,9 +583,20 @@ class Generation:
             _check(
                 head.get("ready") is True
                 and head.get("queue") == q.id
+                and type(head.get("generation")) is int
+                and head["generation"] > 0
+                and isinstance(head.get("files"), dict)
                 and head.get("digest") == _hash(_json(head["files"])),
                 "State is incomplete. Review the last writer.",
             )
+            if project:
+                # A rejected first run has no data or fixed settings yet. Check before
+                # claiming so a settings mistake never blocks a healthy project.
+                _check(
+                    "settings" in head
+                    and head["settings"] == (project.settings_digest if head["files"] else None),
+                    "History settings changed.",
+                )
         elif not allow_legacy:
             _check(initialize, "History initialization required.")
             await _empty_history(store, queue)
@@ -562,7 +610,7 @@ class Generation:
             not registration.was_already_present, "Writer active or interrupted. Inspect the claim."
         )
         generation = cls(
-            store, queue, head, registration.request_id, nonce, n, check_access, binding
+            store, queue, head, registration.request_id, nonce, n, check_access, binding, project
         )
         await generation.guard()
         return generation
@@ -581,9 +629,16 @@ class Generation:
     async def restore(self, root: Path) -> None:
         root.mkdir(mode=0o700)
         await self.guard()
-        for name, keys in (self.previous or {}).get("files", {}).items():
+        files = (self.previous or {}).get("files", {})
+        for name, keys in files.items():
             path = root / name
             _check(not Path(name).is_absolute() and ".." not in Path(name).parts)
+            if self.project:
+                _check(
+                    path.parent == self.project.path
+                    or path == self.project.path.with_suffix(".lock"),
+                    "State is incomplete. Review the last writer.",
+                )
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
                 for key in keys:
@@ -598,12 +653,19 @@ class Generation:
                     _check(decoder.eof and not decoder.unused_data and len(block) <= CHUNK)
                     _space(root, len(block))
                     out.write(block)
+        if self.project and files:
+            # Do not let initialize=True silently replace a partial existing snapshot.
+            _check(
+                {str(path.relative_to(root)) for path in self.project.snapshot_files()}
+                == files.keys(),
+                "State is incomplete. Review the last writer.",
+            )
 
     async def _head(self, files: dict, *, ready: bool) -> dict:
         queue = await self.queue.get()
         if queue is None:
             raise ValueError("State queue unavailable.")
-        return {
+        head = {
             "generation": self.number,
             **({"binding": self.binding} if self.binding is not None else {}),
             "queue": queue.id,
@@ -611,6 +673,9 @@ class Generation:
             "digest": _hash(_json(files)),
             "ready": ready,
         }
+        if self.project:
+            head["settings"] = self.project.settings_digest if files else None
+        return head
 
     async def discard_local(self) -> None:
         """Close a rejected local attempt without publishing its scratch changes."""
@@ -624,7 +689,8 @@ class Generation:
         files: dict[str, list[str]] = {}
         old = {k for keys in (self.previous or {}).get("files", {}).values() for k in keys}
         live: set[str] = set()
-        for path in sorted(root.rglob("*")):
+        paths = self.project.snapshot_files() if self.project else root.rglob("*")
+        for path in sorted(paths):
             _check(not path.is_symlink() and path.resolve().is_relative_to(root.resolve()))
             if path.is_dir():
                 continue
@@ -706,12 +772,28 @@ async def _empty_history(store: Store, queue: Queue) -> None:
 
 
 async def _state(
-    client: ApifyClientAsync, ports: Ports, spec: Spec, cfg: Configuration, progress: _Progress
+    client: ApifyClientAsync,
+    ports: Ports,
+    spec: Spec,
+    cfg: Configuration,
+    progress: _Progress,
+    *,
+    automatic: bool = False,
 ) -> Generation:
     # Limited credentials retain access to named storage across runs. Both
     # creator fields can be null even when the Actor created the resource.
     # https://docs.apify.com/actors/development/permissions/migration-guide
-    name = "lead-audit-private-" + _hash(_json([ports.account, ports.actor_id]))[:32]
+    namespace = [ports.account, ports.actor_id]
+    project = None
+    if automatic:
+        _check(
+            spec.action == "compare" and spec.batch_id == ports.run_id, "History identity mismatch."
+        )
+        project = Scope.from_raw(ports.root / "state", spec.raw, ports.account, ports.now)
+        # Keep a stable pair when settings change. Such changes require explicit
+        # action, never silently switching to a new, empty project.
+        namespace.extend(["compare", project.name])
+    name = "lead-audit-private-" + _hash(_json(namespace))[:32]
     progress.step = "opening the history store"
     s = await client.key_value_stores().get_or_create(name=name)
     progress.step = "opening the history queue"
@@ -761,7 +843,7 @@ async def _state(
 
     progress.step = "claiming private history"
     mode = "PPE" if ports.meter else "SIMULATION"
-    binding = _hash(_json(["0.3", mode, ports.account, ports.actor_id, s.id, q.id]))
+    binding = _hash(_json(["0.3", mode, *namespace, s.id, q.id]))
     generation = await Generation.claim(
         state,
         queue,
@@ -770,6 +852,7 @@ async def _state(
         allow_legacy=False,
         initialize=initialize,
         verify_identity=verify_identity,
+        project=project,
     )
     progress.step = "restoring private history"
     await generation.restore(ports.root / "state")
@@ -1140,6 +1223,23 @@ async def execute(
 
     # Record the receipt separately. Never revise the authoritative summary
     # or retry delivery because the external notification failed.
+    if settings.sheet_export is not None and result["status"] == "COMPLETE" and not ports.demo:
+        from . import sheet_export
+
+        try:
+            await writer()
+            await _secure_run(store, ports, cfg.default_key_value_store_id, initialize=False)
+            sheet_receipt = await sheet_export.publish(
+                settings.sheet_export, ports.output, result, export=raw.get("export")
+            )
+        except Exception:  # noqa: BLE001
+            sheet_receipt = {"status": "FAILED", "reason": "UNCONFIRMED"}
+        progress.sheets_warning = sheet_receipt.get("status") == "FAILED"
+        try:
+            await _secure_run(store, ports, cfg.default_key_value_store_id, initialize=False)
+            await _put(store, "SHEETS_EXPORT", sheet_receipt)
+        except Exception:  # noqa: BLE001
+            progress.sheets_warning = True
     if raw.get("webhook") and result["status"] == "COMPLETE" and not ports.demo:
         from .notifications import notify
 
@@ -1188,12 +1288,17 @@ async def _process(
         ports.meter.tighten(spec.raw.get("maxChargeUsd"))
         if ports.meter.limit is not None:
             ports.ceiling = format(ports.meter.limit, "f")
+    automatic = "historyScope" in raw and spec.action == "compare"
     persistent = spec.action != "preview" and ("history" in spec.raw or spec.action != "compare")
-    if persistent:
+    if persistent and not automatic:
         _check(os.getenv("LEAD_AUDIT_PRIVATE_STATE") == "1", "Restricted state pilot is disabled.")
     progress.step = "reading selected sources"
     versions = await _resources(client, spec, ports, callback=raw.get("payload"))
-    generation = await _state(client, ports, spec, cfg, progress) if persistent else None
+    generation = (
+        await _state(client, ports, spec, cfg, progress, automatic=automatic)
+        if persistent
+        else None
+    )
 
     async def guard() -> None:
         await writer()
@@ -1213,11 +1318,17 @@ async def _process(
             await version.verify()
     except ValueError as exc:
         # A specialized error (e.g. an ambiguous ledger receipt) stays held.
-        if (
-            generation
-            and type(exc) in (ValueError, ColumnMappingError)
-            and not (ports.meter and ports.meter.outstanding)
-        ):
+        if generation and type(exc) in (ValueError, ColumnMappingError):
+            if ports.meter and ports.meter.outstanding:
+                # Budget checks and report validation can fail after a settled
+                # scan. Its fee stays in the run receipts. Automatic comparisons
+                # cannot publish leads or reports until _process returns.
+                if not automatic or ports.meter.uncertain:
+                    raise
+                await writer()
+                await ports.meter.reconcile()
+                if ports.meter.receipt()["new-lead"]:
+                    raise
             await generation.discard_local()
         raise
     result["simulated"] = ports.meter is None
@@ -1291,6 +1402,11 @@ async def main() -> None:
                     charge=_guarded_charge(Actor),
                 )
             message = _banner(result)
+            if progress.sheets_warning:
+                message += " · Check Google Sheets export"
+                Actor.log.warning(
+                    "Sheets export or receipt unconfirmed. Check SHEETS_EXPORT and the destination before retrying."
+                )
             if progress.overview_warning:
                 message += " · See full summary (JSON)"
                 Actor.log.warning(

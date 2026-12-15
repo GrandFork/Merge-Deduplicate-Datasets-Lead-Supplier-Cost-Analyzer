@@ -73,6 +73,7 @@ class Ports:
     def output(self) -> Path:
         return self.root / "runs" / safe_id(self.run_id)
 
+    workbooks: dict[str, tuple[str, str]] = field(default_factory=dict)
     temporary_inputs: list[Path] = field(default_factory=list)
     demo: bool = False
     meter: Meter | None = None
@@ -86,6 +87,7 @@ class Ports:
         for path in self.temporary_inputs:
             path.unlink(missing_ok=True)
         self.temporary_inputs.clear()
+        self.workbooks.clear()
 
     def event(self, event: str) -> None:
         if self.hook is not None:
@@ -520,6 +522,13 @@ async def compare(
                         view.close()
                 checkpoint(ports.root, diag)
                 report = reports.analyze(db, spec, counts)
+                exports: list[dict] = []
+                if "export" in cfg and not _partial:
+                    from . import custom_export
+
+                    exports = custom_export.write_export(
+                        reports.iter_leads(db, spec), cfg["export"], output
+                    )
                 n = await _write(
                     db,
                     spec,
@@ -542,6 +551,7 @@ async def compare(
                     files.append(_file(output / "MISSING.csv", counts.delivered - n))
                 else:
                     files.extend(reports.export(report, db, output))
+                    files.extend(exports)
                 paid = ledger.counts()
                 fees = charges(paid["source-row"], paid["new-lead"])
                 combined = charges(cfg.get("_stagedRows", 0) if staged else paid["source-row"], n)

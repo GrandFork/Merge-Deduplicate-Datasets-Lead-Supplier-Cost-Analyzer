@@ -33,7 +33,14 @@ def test_console_and_runtime_agree_on_declared_fields(console):
             elif name in contracts._CHILD_FIELDS:
                 check(schema.get("items", schema), contracts._CHILD_FIELDS[name])
 
-    secrets = {"googleAccessToken", "privateSheetIds", "webhookUrl", "webhookSecret"}
+    secrets = {
+        "googleAccessToken",
+        "privateSheetIds",
+        "webhookUrl",
+        "webhookSecret",
+        "googleServiceAccount",
+        "outputSpreadsheetId",
+    }
     assert connections.SECRET_FIELDS == secrets
     assert not contracts._OPTIONS & secrets
     assert all(not fields & secrets for fields in contracts._CHILD_FIELDS.values())

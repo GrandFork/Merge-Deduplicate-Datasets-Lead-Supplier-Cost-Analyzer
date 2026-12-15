@@ -8,7 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "checks" / "required-tests.txt"
-MINIMUM = 1138
+MINIMUM = 1361
 
 
 class ReleaseChecks:

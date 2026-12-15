@@ -40,8 +40,9 @@
         },
         "files": {
             "type": "string",
-            "title": "Audit, CRM matches, exclusive leads and webhook receipts",
-            "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
+            "title": "Custom exports, audit, CRM matches and receipts",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys",
+            "description": "Find EXPORT.csv or numbered parts for custom exports, SHEETS_EXPORT for Google delivery and WEBHOOK for signed notifications."
         }
     }
 }

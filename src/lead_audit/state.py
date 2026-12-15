@@ -77,6 +77,25 @@ class Scope:
     version: str = RULES
     max_aliases: int = 2
 
+    @property
+    def settings_digest(self) -> str:
+        """Bind a hosted project to one entity, exact matching rules and expiry policy."""
+        return hashlib.sha256(
+            _encode([self.path.name, self.version, self.retention_days])
+        ).hexdigest()
+
+    def snapshot_files(self) -> list[Path]:
+        """Select only committed history. Leave journals, ledgers and source data local."""
+        marker = self.path.with_suffix(".lock")
+        with _locked(self) as (manifest, _):
+            if manifest["owner"] or marker.read_bytes() != b"initialized":
+                raise ValueError(_BAD)
+            files = [marker, self.path / "manifest", self.path / "secret"]
+            for checksum in manifest["chunks"]:
+                _binary(checksum)
+                files.append(self.path / (checksum + ".chunk"))
+            return files
+
     @classmethod
     def from_raw(cls, root: Path, raw: dict, account: str, now: datetime) -> Scope:
         history = raw.get("history") or {}

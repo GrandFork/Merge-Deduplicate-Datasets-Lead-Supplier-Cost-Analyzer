@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from . import google_connector, sheets
+from . import auto_history, google_connector, sheets, workbook_input
 from .connections import Settings
 from .contracts import (
     INTAKE_FIELDS,
@@ -145,6 +145,12 @@ def _source(ref: dict, kind: str, path: str) -> tuple[bytes, int] | sheets.Sheet
 
 def _references(raw: dict, ports: Ports) -> dict[str, tuple[bytes, int] | sheets.Sheet]:
     """Use stable source names across retries and across independently staged suppliers."""
+    if "crmExcelSheet" in raw and "crmExcelFile" not in raw:
+        raise ValueError(workbook_input.INVALID)
+    if "crmExcelFile" in raw:
+        _objects(raw.setdefault("exclusions", [])).append(
+            {"excelFile": raw.pop("crmExcelFile"), "excelSheet": raw.pop("crmExcelSheet", "")}
+        )
     if quick := INTAKE_FIELDS.intersection(raw):
         suppliers = _objects(raw.setdefault("suppliers", [{"id": "source"}]))
         if "datasetId" in raw or len(suppliers) != 1 or "sources" in suppliers[0]:
@@ -173,7 +179,9 @@ def _references(raw: dict, ports: Ports) -> dict[str, tuple[bytes, int] | sheets
         for number, ref in enumerate(group, 1):
             if not INTAKE_FIELDS.intersection(ref):
                 continue
-            kinds = INTAKE_FIELDS.intersection(ref) - {"sheetRange"}
+            if "excelSheet" in ref and "excelFile" not in ref:
+                raise ValueError(workbook_input.INVALID)
+            kinds = INTAKE_FIELDS.intersection(ref) - {"sheetRange", "excelSheet"}
             if "id" in ref or len(kinds) != 1 or ("sheetRange" in ref and "googleSheet" not in ref):
                 raise ValueError("Choose exactly one source. Use sheetRange with googleSheet only.")
             (kind,) = kinds
@@ -183,6 +191,11 @@ def _references(raw: dict, ports: Ports) -> dict[str, tuple[bytes, int] | sheets
                 else f"exclusions[{number - 1}]"
             )
             path = kind if quick and supplier_id else f"{location}.{kind}"
+            if kind == "excelFile":
+                ref["id"] = workbook_input.bind(
+                    ref.pop(kind), ref.pop("excelSheet", ""), ports.workbooks
+                )
+                continue
             data = _source(ref, kind, path)
             role = "source" if supplier_id else "crm"
             owner = sha256(supplier_id.encode()).hexdigest()[:16] if supplier_id else "crm"
@@ -205,14 +218,19 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
     """Check every binding before network access. The run owner removes temporary files."""
     _check(isinstance(raw, dict), "Expected an input object.")
     validate_field_names(raw)
+    scoped = "historyScope" in raw
+    raw = auto_history.prepare(raw, ports.run_id)
     demo = raw.get("action") == "demo"
     settings = _demo(raw) if demo else deepcopy(raw)
     inputs = _references(settings, ports)
     # Apply the same default as upstream runs, including storage-only inputs.
     # The demo CRM is generated locally from fictional data on each run.
-    if not demo and any(
-        os.getenv(name, "").upper() in {"SCHEDULE", "SCHEDULER"}
-        for name in ("APIFY_META_ORIGIN", "APIFY_ACTOR_RUN_ORIGIN")
+    if not demo and (
+        scoped
+        or any(
+            os.getenv(name, "").upper() in {"SCHEDULE", "SCHEDULER"}
+            for name in ("APIFY_META_ORIGIN", "APIFY_ACTOR_RUN_ORIGIN")
+        )
     ):
         for ref in settings.get("exclusions", []):
             ref.setdefault("maxAgeHours", 48)
@@ -222,7 +240,7 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
         and not any(isinstance(value, sheets.Sheet) for value in inputs.values())
     ):
         raise ValueError(google_connector.MISSING)
-    if not inputs:
+    if not inputs and not ports.workbooks:
         return settings
 
     spec = parse_spec(settings)
@@ -230,6 +248,22 @@ async def prepare(raw: dict, ports: Ports, *, connections: Settings | None = Non
         if ref["id"] in inputs and "maxAgeHours" in ref:
             raise ValueError("Select a timestamped CRM resource for freshness checks.")
     ports.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if connections is None:
+        for source_id, (record, tab) in ports.workbooks.items():
+            original = ports.resources.get(source_id.partition("/")[0] + "/" + record)
+            if original is None:
+                raise ValueError(workbook_input.INVALID)
+            with NamedTemporaryFile(dir=ports.root, suffix=".csv", delete=False) as target:
+                path = Path(target.name)
+                ports.temporary_inputs.append(path)
+            count = await asyncio.to_thread(
+                workbook_input.materialize, original, path, tab, spec.source_paths[source_id]
+            )
+            ports.resources[source_id] = path
+            if spec.action == "preview":
+                if ports.preview_counts is None:
+                    ports.preview_counts = {}
+                ports.preview_counts[source_id] = count
     for key, data in inputs.items():
         if isinstance(data, sheets.Sheet):
             text = await asyncio.to_thread(sheets.download, data, connections=connections)
