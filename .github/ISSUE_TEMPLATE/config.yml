@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question about the Actor
+    url: https://apify.com/grandfork/merge-deduplicate-datasets-lead-supplier-cost-analyzer-1
+    about: Open the Issues tab on Apify. Questions are public, so use fictional examples only.
+  - name: Get account or billing help
+    url: https://apify.com/contact
+    about: Choose Open chat under Help & support to contact Apify directly.
+  - name: Report a security concern
+    url: https://github.com/GrandFork/lead-supplier-cost-analyzer/security
+    about: Select Report a vulnerability to contact the maintainer privately.
