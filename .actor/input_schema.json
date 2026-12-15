@@ -1,30 +1,24 @@
 {
     "schemaVersion": 1,
     "title": "Compare suppliers or clean a source",
-    "description": "The demo and field preview are free. Paid runs cost $0.004 per 1,000 supplier rows processed and $0.22 per 1,000 verified new leads delivered. Each accepted stage incurs scan fees even if its group never finishes. Finalize charges only for delivery. Pasted data is part of your Actor input. Keep inputs and results private.",
+    "description": "Demo and Preview are free of Actor event fees. Apify usage may still apply. Paid comparisons cost $0.004 per 1,000 supplier rows scanned and $0.22 per 1,000 new leads delivered. Pasted data stays in your input. Keep inputs and results private.",
     "type": "object",
     "additionalProperties": false,
     "properties": {
         "action": {
             "title": "Action",
-            "description": "Demo uses two synthetic suppliers and a CRM list. Preview checks mappings. Compare delivers new leads. Stage and Finalize work with daily groups. Purge runs retention cleanup.",
+            "description": "Demo uses fictional data. Preview checks your fields without delivering leads. Compare delivers eligible leads. API requests with data default to Compare and can incur fees if you omit action. Set action to preview to check mappings first.",
             "type": "string",
             "editor": "select",
             "enum": [
                 "demo",
                 "preview",
-                "compare",
-                "stage",
-                "finalize",
-                "purge"
+                "compare"
             ],
             "enumTitles": [
-                "Try a free built-in comparison",
+                "Try the built-in demo",
                 "Preview field mappings",
-                "Compare suppliers or clean one source",
-                "Stage one supplier",
-                "Finalize a group",
-                "Purge expired records"
+                "Compare suppliers or clean one source"
             ],
             "default": "compare",
             "prefill": "demo"
@@ -336,7 +330,7 @@
         },
         "exclusions": {
             "title": "Exclusions",
-            "description": "Each required exclusion list takes a source and optional type or mapping. Use timestamped storage exports for scheduled and history runs. Pasted and linked lists are available for one-off comparisons.",
+            "description": "Add CRM contacts to exclude from delivery. Use a timestamped Apify export for scheduled runs or age checks. You can also paste or link a list for a one-off comparison.",
             "type": "array",
             "editor": "json",
             "items": {
@@ -567,10 +561,11 @@
         },
         "webhook": {
             "title": "Send a results webhook",
-            "description": "Enable to confirm you control the receiver and request a signed summary after Compare or Finalize completes. No contact rows are sent. Both fields below are required when enabled.",
+            "description": "Enable to confirm you control the receiver and request a signed summary after Compare completes. No contact rows are sent. Both fields below are required when enabled.",
             "type": "boolean",
             "editor": "checkbox",
-            "default": false
+            "default": false,
+            "sectionCaption": "Results webhook"
         },
         "webhookUrl": {
             "title": "Receiver URL",
@@ -588,9 +583,9 @@
         },
         "history": {
             "title": "Previous deliveries",
-            "description": "Omit for a one-off comparison. Supply a scope and optional retentionDays up to 180. Use initialize only for the first manual run.",
+            "description": "Unavailable in this release. Omit this field.",
             "type": "object",
-            "editor": "json",
+            "editor": "hidden",
             "additionalProperties": false,
             "properties": {
                 "scope": {
@@ -608,21 +603,19 @@
                     "title": "Retention period",
                     "description": "Number of days to keep delivery history, from 1 to 180."
                 }
-            },
-            "sectionCaption": "History and scheduling",
-            "sectionDescription": "Use a private history scope to suppress previous deliveries or stage daily supplier groups."
+            }
         },
         "batchId": {
             "title": "Manual batch ID",
-            "description": "Use a unique, stable ID for this delivery with history. Leave blank for integration callbacks.",
+            "description": "Unavailable in this release. Omit this field.",
             "type": "string",
-            "editor": "textfield"
+            "editor": "hidden"
         },
         "group": {
             "title": "Daily group",
-            "description": "Provide id, expected supplier IDs and firstWindow as a UTC date. Supply window only for a manual backfill or resolution.",
+            "description": "Unavailable in this release. Omit this field.",
             "type": "object",
-            "editor": "json",
+            "editor": "hidden",
             "additionalProperties": false,
             "properties": {
                 "id": {
@@ -687,7 +680,8 @@
             "title": "Run ceiling in USD",
             "description": "Optionally set a lower spending cap for this run. Enter zero or a positive USD amount with up to six decimal places. Completed scans can incur fees even if the cap stops delivery.",
             "type": "string",
-            "editor": "textfield"
+            "editor": "textfield",
+            "sectionCaption": "Budget and costs"
         },
         "savings": {
             "title": "Avoided downstream actions",
@@ -735,7 +729,7 @@
         "confirmation": {
             "type": "string",
             "title": "Reset confirmation",
-            "description": "For a deliberate purge only. The exact scope authorizes deletion of its history.",
+            "description": "Unavailable in this release. Omit this field.",
             "editor": "hidden"
         }
     }

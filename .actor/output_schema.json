@@ -24,7 +24,7 @@
             "type": "string",
             "title": "Supplier costs and coverage",
             "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUPPLIERS.csv",
-            "description": "See eligible leads, supplier spend and unit costs. Comparisons also show coverage lost if each supplier is removed."
+            "description": "See eligible leads, supplier spend and unit costs. For multiple suppliers, lossPct is each supplier’s exclusive share of all leads delivered in this run."
         },
         "overlap": {
             "type": "string",
@@ -40,7 +40,7 @@
         },
         "files": {
             "type": "string",
-            "title": "Audit, CRM matches, lost coverage and webhook receipts",
+            "title": "Audit, CRM matches, exclusive leads and webhook receipts",
             "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
         }
     }

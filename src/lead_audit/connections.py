@@ -1,13 +1,25 @@
 """Separate decrypted, run-local credentials from all ordinary Actor options."""
 
+import os
 import re
 from dataclasses import dataclass
 
 from . import google_connector
+from .contracts import UnknownInputField
 from .notifications import validate_webhook
 
 SHEET_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SECRET_FIELDS = frozenset({"googleAccessToken", "privateSheetIds", "webhookUrl", "webhookSecret"})
+
+
+class _UnavailableHistory(UnknownInputField):
+    """Safe, fixed input diagnostic for the hosted run banner."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(
+            self,
+            "Delivery history and daily groups are unavailable. Use a one-off comparison or preview.",
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -25,6 +37,16 @@ def extract(
     """Always return explicit settings, even for a hosted run with no connections."""
     if not isinstance(raw, dict):
         raise ValueError("Expected an input object.")  # noqa: TRY004
+    # Reject unsupported workflows before binding credentials or reading a Sheet.
+    if (
+        hosted
+        and os.getenv("LEAD_AUDIT_PRIVATE_STATE") != "1"
+        and (
+            raw.get("action") in ("stage", "finalize", "purge")
+            or raw.keys() & {"history", "group", "confirmation"}
+        )
+    ):
+        raise _UnavailableHistory()
     clean = raw.copy()
     secrets = {}
     for name in SECRET_FIELDS.intersection(raw):

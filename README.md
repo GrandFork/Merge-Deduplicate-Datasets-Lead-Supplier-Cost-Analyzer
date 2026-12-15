@@ -1,22 +1,22 @@
 # Lead Supplier Cost Analyzer
 
-Which leads would you lose if you stopped buying from one supplier? Compare up to 20 lead lists, remove duplicates, exclude contacts already in your CRM and see the cost of each supplier’s exclusive leads.
+Which leads did only one supplier provide, and what did they cost? Compare up to 20 lead lists, remove duplicates, exclude contacts already in your CRM and see the cost of each supplier’s exclusive leads.
 
 You get a clean dataset, a six-tab Excel report and an audit showing what happened to each input row. Bring your own lists. A delivered lead passed your matching and exclusion rules. The Actor does not test inboxes, find new prospects, write to your CRM or contact anyone.
 
 ## Try the demo
 
-1. Under **Action**, select **Try a free built-in comparison** and start the run. The demo uses fictional data and needs no connections. It generates zero billable Actor events.
+1. Under **Action**, select **Try the built-in demo** and start the run. The demo uses fictional data and needs no connections. It generates zero billable Actor events.
 2. Open **Run results**. You should see 11 rows scanned and three leads delivered. Two records matched the CRM, two were duplicates, three need review and one was filtered out.
 3. Open **Clean leads** and choose **Supplier coverage** to see who provided each lead. Milo is shared. Only North provided Bea. Only South provided Nia.
-4. Open **Excel report**. On **Summary**, compare what you would lose by dropping each supplier. Select **Audit** to investigate the three held rows.
+4. Open **Excel report**. On **Summary**, check each supplier’s exclusive share of the three delivered leads. Select **Audit** to investigate the three held rows.
 
 | Fictional supplier | Spend | Delivered from this supplier | Exclusive | Cost per exclusive lead |
 | --- | ---: | ---: | ---: | ---: |
 | A · North | $12 | 2 | 1 | $12 |
 | B · South | $9 | 2 | 1 | $9 |
 
-North and South overlap on one contact, so their four supplier credits represent **three distinct leads**. The $21 supplier spend works out to **$7 per delivered lead**. Dropping either supplier would lose one of those three leads. South costs $3 less per exclusive lead in this example.
+North and South overlap on one contact, so their four supplier credits represent **three distinct leads**. The $21 supplier spend works out to **$7 per delivered lead**. Each supplier is the only source for one of the three leads (33.33%). South costs $3 less per exclusive lead in this example.
 
 ## Compare your own lists
 
@@ -28,10 +28,12 @@ North and South overlap on one contact, so their four supplier credits represent
 | Question | Where to look |
 | --- | --- |
 | How many leads did I get? | **Run results** shows the delivery rate, exclusive and shared leads, supplier spend and the separate Actor fee. |
-| Which leads would I lose? | **Supplier coverage** shows the supplier IDs and **Exclusive to**. A blank exclusive field means the lead is shared. |
-| How much did each supplier contribute? | **Excel report → Summary** shows the share lost if removed and cost per exclusive lead. **Suppliers** shows the full breakdown. |
+| Which leads came from only one supplier? | **Supplier coverage** shows the supplier IDs and **Exclusive to**. A blank exclusive field means the lead is shared. |
+| How much did each supplier contribute? | **Excel report → Summary** shows **Exclusive share of delivered leads** and cost per exclusive lead. **Suppliers** shows the full breakdown. |
 | Why is a row missing? | **Audit** shows the outcome. **CRM matches** lists each matching key, so a single excluded row can appear more than once. |
 | Where is the full export? | Use the default dataset and CSV files for all rows. Excel detail tabs include a sample of up to 500 rows each. |
+
+**Measuring a supplier’s impact.** Exclusive share divides the number of leads delivered only by that supplier by all leads delivered in this run. A shared contact may rely on one supplier’s email to pass a CRM check. To measure the actual change, run a second comparison without that supplier, keeping the other lists, CRM data and rules the same. Each comparison can incur fees.
 
 ## What a comparison costs
 
@@ -39,16 +41,18 @@ Check the price shown in Apify before starting. There is no flat start fee. For 
 
 | Event | USD per unit | Per 1,000 | What counts in a paid run |
 | --- | ---: | ---: | --- |
-| `source-row` | $0.000004 | $0.004 | Each supplier row processed on compare or stage, including filtered, duplicate, excluded and held rows |
-| `new-lead` | $0.000220 | $0.22 | Each eligible lead written to the default dataset and read back for verification on compare or finalize |
+| `source-row` | $0.000004 | $0.004 | Each supplier row processed during Compare, including filtered, duplicate, excluded and held rows |
+| `new-lead` | $0.000220 | $0.22 | Each eligible lead written to the default dataset and read back for verification during Compare |
 
 For 100,000 rows scanned and 80,000 leads delivered, the fee is $0.40 + $17.60 = **$18.00**. If the same scan delivers no leads, the fee is **$0.40**. The demo and preview have no Actor event fees. CRM lookups, reports and notifications add no extra events.
 
 **Set a budget.** Enter a dollar limit such as `"1.00"` in `maxChargeUsd`. The lower of this amount and your Apify run limit applies. This setting caps Actor event fees only. If your budget covers scanning but falls short of delivery, you can still be charged for the scan. Each new one-off comparison is a separate purchase.
 
-**Check your charges.** Open `SUMMARY.charges` for this run’s event counts and total in USD. For grouped comparisons, `combinedCharges` already includes earlier scans. A staged scan can incur a fee even if the group never finishes.
+**Check your charges.** Open `SUMMARY.charges` for this run’s event counts and total in USD.
 
 ## Input formats
+
+**API users** — Set `"action":"preview"` to check your data without delivery charges. If you send valid data and omit `action`, the Actor defaults to `compare` and can charge for scans and deliveries. Use `{"action":"demo"}` on its own for the fictional example.
 
 For one source, select **Preview field mappings**, then paste into one quick input or choose an Apify dataset. Open **Run results** to see how many supplier rows the preview sampled, how many the filters removed and how many lack a usable match key. These counts cover up to 100 rows per source and can overlap. CRM counts appear separately. See `SUMMARY` for each source’s mapping and coverage.
 
@@ -66,7 +70,7 @@ Switch to **Compare suppliers or clean one source** when ready. For several list
 
 Each paste is limited to 4,000,000 UTF-8 bytes. Use selected Apify storage for large inputs. Pasted data remains in the Actor input. Keep that input private. For a single quick input, a supplier object containing only its ID and optional pricing details can supply the cost.
 
-Use the same source formats inside `exclusions` for one-off checks. History, scheduled runs and age checks require a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. If a lead has no usable key type in common with a required exclusion list, the Actor holds it for review. Use a fresh key-value store for a time-sensitive CSV export.
+Use the same source formats inside `exclusions` for one-off checks. For scheduled runs or age checks, use a timestamped CRM export in Apify storage. A missing, stale or malformed required list blocks the comparison. If a lead has no usable key type in common with a required exclusion list, the Actor holds it for review. Use a fresh key-value store for a time-sensitive CSV export.
 
 **Fixing a CSV row.** The header is row 1. A quoted cell containing a line break still belongs to one row. The status and `SUMMARY.message` identify the source and row and compare the column count with the header. For example, a five-column row with an empty third cell should read `Ava Lane,ava@example.test,,Sales Director,West`. Put double quotes around a cell that contains a comma.
 
@@ -105,9 +109,9 @@ Selected fields from the synthetic dataset, shown as JSON Lines.
 {"name":"Ava Lane","customId":"001","supplierIds":["A","B"],"exclusiveTo":null}
 ```
 
-Dropping A would leave both leads. Dropping B would lose Nia, half of the eligible list. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The Actor fee at the listed rates for four scanned rows and two deliveries is **$0.000456**, separate from $21 in supplier spend.
+B is the only source for Nia, so its exclusive share is 1 of 2 delivered leads (50%). A’s exclusive share is 0%. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The Actor fee at the listed rates for four scanned rows and two deliveries is **$0.000456**, separate from $21 in supplier spend.
 
-Use matching periods and markets for cost comparisons. Shared leads count once in combined coverage. Unavailable prices, incompatible scopes or periods and zero denominators can leave costs blank. Use a new comparison with the remaining lists to evaluate multiple removals.
+Use matching periods and markets for cost comparisons. Shared leads count once in combined coverage. Unavailable prices, incompatible scopes or periods and zero denominators can leave costs blank.
 
 ## Choose how contacts match
 
@@ -159,7 +163,7 @@ Each of up to 50 `filters` has a `field`, `op` and, where needed, `value`. Use m
 
 **Webhook.** Enter a public HTTPS endpoint you control in `webhookUrl`, share a dedicated signing secret with your receiver via `webhookSecret`, then set `webhook` to true to confirm control and opt in. Verify `X-Lead-Audit-Signature` against `sha256=` plus the lowercase hexadecimal HMAC-SHA256 of the raw body using that secret. Compare in constant time and deduplicate on `Idempotency-Key`.
 
-One POST follows verified completion, including a valid zero-lead run. The `lead-audit.completed` event includes a stable event ID, run ID, action, status, scan and delivery counts, supplier spend, unit cost and hosted output storage IDs when available. Contact rows, credentials and input links stay out of the message. The receiver has five seconds to acknowledge with a 2xx response. Check the `WEBHOOK` record in your run for `SENT` or `FAILED`. A delivery failure leaves the verified comparison intact. There are no automatic retries. Demo runs, previews, stages, holds and replays never send.
+One POST follows verified completion, including a valid zero-lead run. The `lead-audit.completed` event includes a stable event ID, run ID, action, status, scan and delivery counts, supplier spend, unit cost and hosted output storage IDs when available. Contact rows, credentials and input links stay out of the message. The receiver has five seconds to acknowledge with a 2xx response. Check the `WEBHOOK` record in your run for `SENT` or `FAILED`. A delivery failure leaves the verified comparison intact. There are no automatic retries. Demo runs, previews and held comparisons never send a webhook.
 
 ## Find the outputs
 
@@ -169,7 +173,7 @@ Open **Run results** for the overview. For a comparison, wait for **COMPLETE** b
 | --- | --- |
 | Default dataset | All clean leads, field origins, custom values and supplier credit. |
 | `REPORT.xlsx` | Automatic six-tab workbook with full summary, suppliers and overlap. Detail tabs include up to 500 records each, with a 512-character cell limit and additional byte limits. Set `excelReport` to false to disable. |
-| `SUPPLIERS.csv`, `OVERLAP.csv`, `LOST-*.csv` | Complete supplier metrics, pairwise overlap and leads lost if a supplier is removed. |
+| `SUPPLIERS.csv`, `OVERLAP.csv`, `LOST-*.csv` | Supplier metrics, pairwise overlap and the IDs of leads exclusive to each supplier in this run. In multi-supplier reports, `lossPct` is the exclusive share as a percentage and `lossReason` explains an unavailable share. |
 | `AUDIT-*.csv` | One outcome per supplier row, including filter failures, holds and smart match reasons. |
 | `CRM_MATCHES-*.csv` | One row per direct key match. The two source IDs and one-based data row numbers identify the matching records. Indirectly suppressed copies are in the audit. |
 | `SMART_MATCHES-*.csv` | References to both records and the reason for a suggested or automatic match when smart matching is enabled. |
@@ -180,15 +184,14 @@ Open **Run results** for the overview. For a comparison, wait for **COMPLETE** b
 
 ## Using results in another workflow
 
-Send leads to your next step only after Apify shows `SUCCEEDED` and the same run’s `SUMMARY` shows `COMPLETE` for a comparison or finalization. Check that `delivered` matches the dataset size. Skip empty results and process each run ID only once.
+Send leads to your next step only after Apify shows `SUCCEEDED` and the same run’s `SUMMARY` shows `COMPLETE` for a comparison. Check that `delivered` matches the dataset size. Skip empty results and process each run ID only once.
 
-Delivery history and daily groups are off by default. For a one-off comparison, leave the history fields blank. To exclude contacts you already have, add your current CRM list under **Exclusions**.
+Delivery history and daily groups are unavailable in this release. Each comparison starts fresh. To avoid receiving the same leads again, include previous deliveries in your CRM list under **Exclusions**.
 
 ## Keeping your lists private
 
 - Give the Actor read access only to the sources you need. Keep saved inputs, tasks and results private. Pasted data stays in your run input.
 - Delete saved inputs, outputs and downloaded copies when you no longer need them. Disconnect Google Sheets and remove webhook access when you stop using those connections.
-- If you use delivery history, matching records expire after 180 days by default. Expired records remain in storage until cleanup runs. Staged data can include original fields. Records needed to resolve a disputed delivery may be retained longer.
 
 ## If a run stops early
 

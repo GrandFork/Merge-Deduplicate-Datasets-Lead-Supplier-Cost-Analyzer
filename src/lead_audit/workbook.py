@@ -34,6 +34,7 @@ _DIRECTORY = (_TEXT, _TAB, _CENTER, _TEXT)
 _REVIEW = _BODY + 2 * len(_NUMBER_FORMATS)
 _BACK = _REVIEW + len(_METRICS)
 _IMPACT = (_TEXT, _COUNT, _PERCENT, _USD)
+_EXCLUSIVE_SHARE = "Exclusive share of delivered leads"
 
 
 class Column(NamedTuple):
@@ -242,6 +243,8 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         note = "Synthetic demo   •   " + note
     if summary.get("batchId"):
         note += "   •   Batch " + summary["batchId"]
+    if suppliers > 1:
+        note += "   •   To measure the change, compare again without the supplier."
     rows: list[bytes] = []
 
     def add(values: Sequence, kinds: Sequence[int] = (), style=0, height=23):
@@ -297,10 +300,10 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         # Use the same counts and denominators as SUPPLIERS.csv. Supplier IDs are
         # unique even when the buyer has assigned identical display labels.
         add(
-            ["Supplier ID", "Exclusive leads", "Share lost if removed", "Cost per exclusive lead"],
+            ["Supplier ID", "Exclusive leads", _EXCLUSIVE_SHARE, "Cost per exclusive lead"],
             _IMPACT,
             _HEADER,
-            27,
+            36,
         )
         for supplier in summary["suppliers"]:
             cost = supplier.get("costPerExclusiveUsd")
@@ -364,7 +367,7 @@ def _summary(summary: dict, files: list[dict]) -> bytes:
         )
     if suppliers > 1:
         reference(
-            "LOST-*.csv", "Clean leads", "Exclusive to", "Lead IDs lost if a supplier is removed"
+            "LOST-*.csv", "Clean leads", "Exclusive to", "Current exclusive lead IDs by supplier"
         )
     add(
         [
@@ -439,7 +442,7 @@ def _supplier_columns(multi: bool) -> list[Column]:
         columns += [
             Column("shared", "Shared", 14, _COUNT),
             Column("exclusive", "Exclusive", 15, _COUNT),
-            Column("lossPct", "Loss if removed", 20, _PERCENT),
+            Column("lossPct", _EXCLUSIVE_SHARE, 26, _PERCENT),
         ]
     else:
         columns.append(Column("newFromThisSource", "New leads", 16, _COUNT))
@@ -457,7 +460,7 @@ def _supplier_columns(multi: bool) -> list[Column]:
     if multi:
         columns += [
             Column("costPerExclusiveReason", "Exclusive cost note", 29),
-            Column("lossReason", "Loss note", 28),
+            Column("lossReason", "Exclusive share note", 28),
         ]
     return columns
 
@@ -483,7 +486,8 @@ def _sheets(folder: Path, summary: dict, files: list[dict]) -> Iterator[tuple[st
         "Suppliers",
         _table(
             "Supplier performance",
-            "Loss if removed is the share of delivered leads exclusive to that supplier. See SUPPLIERS.csv."
+            "Exclusive share = exclusive leads ÷ all delivered leads in this run. "
+            "To measure the change, compare again without that supplier."
             if multi
             else "Eligible leads are new deliveries from this source. See SUPPLIERS.csv.",
             _supplier_columns(multi),
