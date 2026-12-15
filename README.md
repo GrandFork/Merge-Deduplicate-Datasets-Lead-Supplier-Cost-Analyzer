@@ -41,10 +41,10 @@ Check the price shown in Apify before starting. There is no flat start fee. For 
 
 | Event | USD per unit | Per 1,000 | What counts in a paid run |
 | --- | ---: | ---: | --- |
-| `source-row` | $0.000004 | $0.004 | Each supplier row processed during Compare, including filtered, duplicate, excluded and held rows |
+| `source-row` | $0.000010 | $0.01 | Each supplier row processed during Compare, including filtered, duplicate, excluded and held rows |
 | `new-lead` | $0.000220 | $0.22 | Each eligible lead written to the default dataset and read back for verification during Compare |
 
-For 100,000 rows scanned and 80,000 leads delivered, the fee is $0.40 + $17.60 = **$18.00**. If the same scan delivers no leads, the fee is **$0.40**. The demo and preview have no Actor event fees. CRM lookups, reports and notifications add no extra events.
+For 100,000 rows scanned and 80,000 leads delivered, the fee is $1.00 + $17.60 = **$18.60**. If the same scan delivers no leads, the fee is **$1.00**. The demo and preview have no Actor event fees. CRM lookups, reports and notifications add no extra events.
 
 **Set a budget.** Enter a dollar limit such as `"1.00"` in `maxChargeUsd`. The lower of this amount and your Apify run limit applies. This setting caps Actor event fees only. If your budget covers scanning but falls short of delivery, you can still be charged for the scan. Each new one-off comparison is a separate purchase.
 
@@ -109,7 +109,7 @@ Selected fields from the synthetic dataset, shown as JSON Lines.
 {"name":"Ava Lane","customId":"001","supplierIds":["A","B"],"exclusiveTo":null}
 ```
 
-B is the only source for Nia, so its exclusive share is 1 of 2 delivered leads (50%). A’s exclusive share is 0%. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The Actor fee at the listed rates for four scanned rows and two deliveries is **$0.000456**, separate from $21 in supplier spend.
+B is the only source for Nia, so its exclusive share is 1 of 2 delivered leads (50%). A’s exclusive share is 0%. B's $9 spend buys one exclusive lead. A has no exclusives, so its cost per exclusive is undefined. The Actor fee at the listed rates for four scanned rows and two deliveries is **$0.000480**, separate from $21 in supplier spend.
 
 Use matching periods and markets for cost comparisons. Shared leads count once in combined coverage. Unavailable prices, incompatible scopes or periods and zero denominators can leave costs blank.
 

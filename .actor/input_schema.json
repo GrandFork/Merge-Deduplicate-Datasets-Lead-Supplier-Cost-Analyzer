@@ -1,7 +1,7 @@
 {
     "schemaVersion": 1,
     "title": "Compare suppliers or clean a source",
-    "description": "Demo and Preview are free of Actor event fees. Apify usage may still apply. Paid comparisons cost $0.004 per 1,000 supplier rows scanned and $0.22 per 1,000 new leads delivered. Pasted data stays in your input. Keep inputs and results private.",
+    "description": "Demo and Preview are free of Actor event fees. Apify usage may still apply. Paid comparisons cost $0.01 per 1,000 supplier rows scanned and $0.22 per 1,000 new leads delivered. Pasted data stays in your input. Keep inputs and results private.",
     "type": "object",
     "additionalProperties": false,
     "properties": {
